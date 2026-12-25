@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A small Azure and Kubernetes multiple-choice practice exam.">
+  <title>Cloud Skills MCQ Lab</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="page-shell">
+    <header class="site-header">
+      <div class="brand-mark" aria-hidden="true">☁</div>
+      <div>
+        <p class="eyebrow">HANDS-ON LEARNING PROJECT</p>
+        <h1>Cloud Skills MCQ Lab</h1>
+      </div>
+    </header>
+
+    <section class="intro-card" aria-labelledby="welcome-title">
+      <p class="eyebrow">AZURE • DOCKER • KUBERNETES</p>
+      <h2 id="welcome-title">Welcome to your practice exam</h2>
+      <p>Answer a few questions, submit your test, and check your score.</p>
+      <div class="exam-meta">
+        <span>5 questions</span>
+        <span>1 mark each</span>
+        <span>No time limit</span>
+      </div>
+    </section>
+
+    <section class="quiz-card" aria-labelledby="quiz-title">
+      <div class="quiz-heading">
+        <div>
+          <p class="eyebrow">PRACTICE TEST</p>
+          <h2 id="quiz-title">Test your fundamentals</h2>
+        </div>
+        <span class="question-count" id="question-count">0 / 5 answered</span>
+      </div>
+
+      <form id="quiz-form">
+        <div id="questions-container"></div>
+        <div class="actions">
+          <button class="primary-button" type="submit">Submit exam</button>
+          <button class="secondary-button" id="reset-button" type="button">Reset answers</button>
+        </div>
+      </form>
+
+      <section id="result" class="result-panel" aria-live="polite" hidden>
+        <p class="eyebrow">YOUR RESULT</p>
+        <h2 id="score-title">Your score</h2>
+        <p id="score-message"></p>
+        <button class="primary-button" id="retake-button" type="button">Retake exam</button>
+      </section>
+    </section>
+
+    <footer>
+      <span>Cloud Skills MCQ Lab</span>
+      <span>Containerized with Docker • Deployed on AKS</span>
+    </footer>
+  </main>
+</body>
+</html>
