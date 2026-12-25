@@ -1,0 +1,6 @@
+.git
+.vscode
+*.log
+.DS_Store
+README.md
+k8s/
