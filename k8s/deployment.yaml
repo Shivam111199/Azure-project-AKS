@@ -17,7 +17,7 @@ spec:
     spec:
       containers:
         - name: mcq-web
-          image: DOCKERHUB_USERNAME/azure-mcq-app:v1
+          image: acrmcqlab1.azurecr.io/mcq-exam-app:latest
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
