@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="A small Azure and Kubernetes multiple-choice practice exam.">
+  <meta name="description" content="Practise Azure, Docker and Kubernetes with quizzes, saved results and a study helper.">
   <title>Cloud Skills MCQ Lab</title>
   <link rel="stylesheet" href="styles.css">
   <script src="app.js" defer></script>
@@ -11,52 +11,111 @@
 <body>
   <main class="page-shell">
     <header class="site-header">
-      <div class="brand-mark" aria-hidden="true">☁</div>
-      <div>
-        <p class="eyebrow">HANDS-ON LEARNING PROJECT</p>
-        <h1>Cloud Skills MCQ Lab</h1>
-      </div>
+      <a class="brand" href="#home" aria-label="Cloud Skills MCQ Lab home">
+        <span class="brand-mark" aria-hidden="true">☁</span>
+        <span>
+          <span class="eyebrow">HANDS-ON LEARNING PROJECT</span>
+          <span class="brand-title">Cloud Skills MCQ Lab</span>
+        </span>
+      </a>
+      <nav aria-label="Main navigation">
+        <a href="#home" data-nav="home">Home</a>
+        <a href="#practice" data-nav="practice">Practice</a>
+        <a href="#history" data-nav="history">My attempts</a>
+        <a href="#helper" data-nav="helper">Study helper</a>
+      </nav>
     </header>
 
-    <section class="intro-card" aria-labelledby="welcome-title">
-      <p class="eyebrow">AZURE • DOCKER • KUBERNETES</p>
-      <h2 id="welcome-title">Welcome to your practice exam</h2>
-      <p>Answer a few questions, submit your test, and check your score.</p>
-      <div class="exam-meta">
-        <span>5 questions</span>
-        <span>1 mark each</span>
-        <span>No time limit</span>
+    <p id="app-status" class="status-message" role="status" hidden></p>
+
+    <section class="app-page" id="page-home" data-page="home" aria-labelledby="welcome-title">
+      <div class="hero-card">
+        <p class="eyebrow">AZURE · DOCKER · KUBERNETES</p>
+        <h1 id="welcome-title">Build your cloud confidence.</h1>
+        <p>Practise in short quizzes, review your past scores, and get a quick nudge from the study helper.</p>
+        <div class="hero-actions">
+          <a class="primary-button" href="#practice">Start practising</a>
+          <a class="secondary-button" href="#history">View my attempts</a>
+        </div>
+      </div>
+
+      <div class="stats-grid" aria-label="Your practice summary">
+        <article class="stat-card"><span class="stat-label">Recent attempts</span><strong id="attempt-total">—</strong></article>
+        <article class="stat-card"><span class="stat-label">Average score</span><strong id="average-score">—</strong></article>
+        <article class="stat-card"><span class="stat-label">Latest result</span><strong id="latest-score">—</strong></article>
+      </div>
+
+      <div class="topic-grid">
+        <article class="topic-card"><span aria-hidden="true">☁</span><h2>Azure</h2><p>Networking, identity and cloud services.</p></article>
+        <article class="topic-card"><span aria-hidden="true">▣</span><h2>Docker</h2><p>Images, containers and build workflows.</p></article>
+        <article class="topic-card"><span aria-hidden="true">◈</span><h2>Kubernetes</h2><p>Pods, Services, probes and deployments.</p></article>
       </div>
     </section>
 
-    <section class="quiz-card" aria-labelledby="quiz-title">
-      <div class="quiz-heading">
-        <div>
-          <p class="eyebrow">PRACTICE TEST</p>
-          <h2 id="quiz-title">Test your fundamentals</h2>
-        </div>
-        <span class="question-count" id="question-count">0 / 5 answered</span>
+    <section class="app-page" id="page-practice" data-page="practice" aria-labelledby="quiz-title" hidden>
+      <div class="section-heading">
+        <div><p class="eyebrow">PRACTICE TEST</p><h1 id="quiz-title">Cloud fundamentals</h1></div>
+        <span class="pill" id="question-count">0 / 15 answered</span>
       </div>
-
-      <form id="quiz-form">
-        <div id="questions-container"></div>
-        <div class="actions">
-          <button class="primary-button" type="submit">Submit exam</button>
-          <button class="secondary-button" id="reset-button" type="button">Reset answers</button>
+      <div class="quiz-card">
+        <div class="quiz-toolbar">
+          <span id="question-page-label">Question page 1 of 3</span>
+          <span id="page-progress"></span>
         </div>
-      </form>
+        <div id="questions-container"></div>
+        <p id="quiz-status" class="status-message" role="status" hidden></p>
+        <div class="actions">
+          <button class="secondary-button" id="previous-page" type="button">Previous</button>
+          <button class="primary-button" id="next-page" type="button">Next page</button>
+          <button class="primary-button" id="submit-exam" type="button" hidden>Submit exam</button>
+          <button class="text-button" id="reset-button" type="button">Reset answers</button>
+        </div>
+        <section id="result" class="result-panel" aria-live="polite" hidden>
+          <p class="eyebrow">YOUR RESULT</p>
+          <h2 id="score-title">Your score</h2>
+          <p id="score-message"></p>
+          <a class="secondary-button" href="#history">See all attempts</a>
+        </section>
+      </div>
+    </section>
 
-      <section id="result" class="result-panel" aria-live="polite" hidden>
-        <p class="eyebrow">YOUR RESULT</p>
-        <h2 id="score-title">Your score</h2>
-        <p id="score-message"></p>
-        <button class="primary-button" id="retake-button" type="button">Retake exam</button>
-      </section>
+    <section class="app-page" id="page-history" data-page="history" aria-labelledby="history-title" hidden>
+      <div class="section-heading">
+        <div><p class="eyebrow">PROGRESS</p><h1 id="history-title">My attempts</h1></div>
+        <button class="secondary-button" id="refresh-history" type="button">Refresh</button>
+      </div>
+      <div class="table-card">
+        <p id="history-status" class="status-message" role="status"></p>
+        <div class="table-scroll">
+          <table>
+            <thead><tr><th scope="col">Date</th><th scope="col">Score</th><th scope="col">Percent</th><th scope="col">Duration</th></tr></thead>
+            <tbody id="attempt-list"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="app-page" id="page-helper" data-page="helper" aria-labelledby="helper-title" hidden>
+      <div class="section-heading">
+        <div><p class="eyebrow">QUICK STUDY SUPPORT</p><h1 id="helper-title">Study helper</h1></div>
+      </div>
+      <div class="helper-card">
+        <p>This offline helper answers a small set of Azure, Docker and Kubernetes study questions. It does not use an external AI service or save your messages.</p>
+        <div id="helper-answer" class="helper-answer" role="status">Try asking about a VNet, Docker image, Pod, Service, or health probe.</div>
+        <form id="helper-form">
+          <label for="helper-question">Your question <span>(up to 280 characters)</span></label>
+          <div class="helper-input-row">
+            <input id="helper-question" name="question" maxlength="280" autocomplete="off" required>
+            <button class="primary-button" type="submit">Ask</button>
+          </div>
+        </form>
+        <p class="helper-note">Restricted to built-in learning topics. Do not enter passwords, tokens, personal information or production data.</p>
+      </div>
     </section>
 
     <footer>
       <span>Cloud Skills MCQ Lab</span>
-      <span>Containerized with Docker • Deployed on AKS</span>
+      <span>Containerized with Docker · Deployed on AKS</span>
     </footer>
   </main>
 </body>

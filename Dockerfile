@@ -1,10 +1,13 @@
-FROM nginx:stable-alpine
+FROM node:22-alpine
 
-# Remove the default Nginx landing page and add our static website.
-RUN rm -rf /usr/share/nginx/html/*
-COPY index.html styles.css app.js /usr/share/nginx/html/
+ENV NODE_ENV=production
+WORKDIR /app
 
-EXPOSE 80
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
 
-# Keep Nginx in the foreground so the container stays alive.
-CMD ["nginx", "-g", "daemon off;"]
+COPY server.js index.html styles.css app.js ./
+USER node
+
+EXPOSE 3000
+CMD ["node", "server.js"]

@@ -4,3 +4,6 @@
 .DS_Store
 README.md
 k8s/
+node_modules/
+npm-debug.log*
+.env*

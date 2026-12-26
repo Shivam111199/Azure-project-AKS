@@ -1,0 +1,147 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcq-db
+  namespace: mcq-lab
+  labels:
+    app: mcq-db
+spec:
+  clusterIP: None
+  selector:
+    app: mcq-db
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+      protocol: TCP
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: mcq-db-data
+  namespace: mcq-lab
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mcq-db-init
+  namespace: mcq-lab
+data:
+  init-db.sh: |
+    #!/bin/sh
+    set -eu
+    psql --set=ON_ERROR_STOP=1 \
+      --username "$POSTGRES_USER" \
+      --dbname "$POSTGRES_DB" \
+      --set=app_password="$MCQ_APP_PASSWORD" \
+      --set=db_name="$POSTGRES_DB" <<'SQL'
+    CREATE ROLE mcq_app LOGIN PASSWORD :'app_password';
+    GRANT CONNECT ON DATABASE :"db_name" TO mcq_app;
+    GRANT CREATE ON SCHEMA public TO mcq_app;
+    SQL
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: mcq-db
+  namespace: mcq-lab
+  labels:
+    app: mcq-db
+spec:
+  serviceName: mcq-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mcq-db
+  template:
+    metadata:
+      labels:
+        app: mcq-db
+    spec:
+      securityContext:
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: postgres
+              containerPort: 5432
+              protocol: TCP
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: mcq-db-credentials
+                  key: POSTGRES_DB
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: mcq-db-credentials
+                  key: POSTGRES_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mcq-db-credentials
+                  key: POSTGRES_PASSWORD
+            - name: MCQ_APP_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mcq-db-credentials
+                  key: MCQ_APP_PASSWORD
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          startupProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            periodSeconds: 20
+            timeoutSeconds: 5
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: database-data
+              mountPath: /var/lib/postgresql/data
+            - name: init-scripts
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: database-data
+          persistentVolumeClaim:
+            claimName: mcq-db-data
+        - name: init-scripts
+          configMap:
+            name: mcq-db-init
+            defaultMode: 0555

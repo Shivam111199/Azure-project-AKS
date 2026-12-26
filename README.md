@@ -2,7 +2,7 @@
 
 A hands-on cloud-native project used to learn the end-to-end container and Kubernetes workflow without requiring Docker Desktop on the developer laptop.
 
-The application is a small static MCQ exam website built with HTML, CSS and JavaScript, served by Nginx inside a Docker container. GitHub Actions builds the Docker image in a hosted runner and pushes it to Azure Container Registry (ACR). Azure Kubernetes Service (AKS) pulls the image and runs the application in Kubernetes Pods.
+The application is a cloud-learning quiz with separate Home, Practice, Attempts and Study Helper pages. A Node.js API scores submissions, stores anonymous attempt history in PostgreSQL, and serves the browser app. GitHub Actions builds the Docker image and pushes it to Azure Container Registry (ACR); Azure Kubernetes Service (AKS) runs the app and database.
 
 <img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/c34ad435-780b-46e2-88cf-5fe87d8b7c81" />
 
@@ -11,6 +11,9 @@ The application is a small static MCQ exam website built with HTML, CSS and Java
 ## 1. Project objectives
 
 - Build a simple MCQ exam website.
+- Practise 15 Azure, Docker and Kubernetes questions across multiple pages.
+- Save server-scored results and review recent attempts.
+- Use an offline study helper limited to curated cloud-learning topics.
 - Store application source code and Kubernetes manifests in GitHub.
 - Build a Docker image without a local Docker Engine.
 - Authenticate GitHub Actions to Azure using OpenID Connect (OIDC) federation.
@@ -37,7 +40,7 @@ flowchart LR
     %% ===== 1. Source & CI =====
     subgraph SG_DEV["1. Local & Source"]
         direction TB
-        VSC["VS Code<br/>HTML / CSS / JS + Dockerfile<br/><i>(No local Docker Desktop)</i>"]:::dev
+        VSC["VS Code<br/>HTML / CSS / JS + Node.js API<br/><i>(No local Docker Desktop)</i>"]:::dev
         REPO["GitHub Repository<br/><b>Azure-project-AKS</b><br/>Branch: <code>main</code> | <code>k8s/</code>"]:::github
         VSC -->|Upload / Commit| REPO
     end
@@ -69,20 +72,29 @@ flowchart LR
 
         subgraph SG_NS["Namespace: mcq-lab"]
             direction TB
-            DEP["Deployment: <b>mcq-web</b><br/>Replicas: 2 | Probes: HTTP /<br/>Req: 50m / 64Mi | Lim: 250m / 128Mi"]:::aks
+            DEP["Deployment: <b>mcq-web</b><br/>Replicas: 3 | Readiness + liveness probes<br/>Node.js API :3000"]:::aks
 
             subgraph SG_NODES["Node Pool: agentpool (2 × Standard_DS2_v2, Ubuntu)"]
                 direction LR
-                P1["<b>MCQ Pod 1</b><br/>Nginx Alpine :80"]:::pod
-                P2["<b>MCQ Pod 2</b><br/>Nginx Alpine :80"]:::pod
+                P1["<b>MCQ Pod 1</b><br/>Node.js :3000"]:::pod
+                P2["<b>MCQ Pod 2</b><br/>Node.js :3000"]:::pod
+                P3["<b>MCQ Pod 3</b><br/>Node.js :3000"]:::pod
             end
 
             SVC["Service: <b>mcq-web-lb</b><br/>Type: LoadBalancer | TCP :80"]:::net
+            DBSVC["Service: <b>mcq-db</b><br/>ClusterIP | TCP :5432"]:::net
+            DB["StatefulSet: PostgreSQL 16<br/>PersistentVolumeClaim: 5Gi"]:::aks
 
             DEP --> P1
             DEP --> P2
+            DEP --> P3
             P1 --> SVC
             P2 --> SVC
+            P3 --> SVC
+            P1 --> DBSVC
+            P2 --> DBSVC
+            P3 --> DBSVC
+            DBSVC --> DB
         end
 
         subgraph SG_OBS["kube-system / Next Phase: Observability"]
@@ -120,9 +132,10 @@ flowchart LR
 | Image tag | `latest` | A commit-SHA tag is also pushed |
 | AKS cluster | `aks-mcq-lab` | Region selected in the Azure Portal based on node-pool availability |
 | Kubernetes namespace | `mcq-lab` | Isolated namespace for the application |
-| Kubernetes Deployment | `mcq-web` | Desired replica count: 2 |
+| Kubernetes Deployment | `mcq-web` | Desired replica count: 3 |
 | Kubernetes Service | `mcq-web-lb` | Type: `LoadBalancer`, TCP port 80 |
-| Application container port | `80` | Nginx HTTP port |
+| Application container port | `3000` | Node.js app and API |
+| Database | `mcq-db` | PostgreSQL StatefulSet with a 5 GiB PVC |
 
 **Resource group note:** The ACR was created in `rg-webapp-lab`. The AKS cluster's resource group should be taken from the AKS Overview page in the Azure Portal. AKS also creates a separate managed resource group for its infrastructure; do not confuse the two.
 
@@ -135,16 +148,21 @@ The repository contains the following project files:
 ```text
 Azure-project-AKS/
 │
-├── index.html                 # MCQ application page
+├── index.html                 # Home, quiz, history and helper pages
 ├── styles.css                 # Application styling
-├── app.js                     # Questions, answer selection and scoring
-├── Dockerfile                 # Nginx container image instructions
+├── app.js                     # Quiz navigation, history and study helper
+├── server.js                  # Node.js API, server-side scoring and static hosting
+├── server.test.js             # Score and request validation tests
+├── package.json               # Node.js application dependencies
+├── package-lock.json          # Locked dependency versions
+├── Dockerfile                 # Node.js container image instructions
 ├── .dockerignore              # Files excluded from Docker build context
 │
 ├── k8s/
 │   ├── namespace.yaml          # Creates namespace mcq-lab
-│   ├── deployment.yaml         # Deploys two application replicas
-│   └── service.yaml            # Exposes the Pods through LoadBalancer
+│   ├── deployment.yaml         # Deploys three application replicas
+│   ├── service.yaml            # Exposes the Pods through LoadBalancer
+│   └── database.yaml           # PostgreSQL Service, StatefulSet and PVC
 │
 └── .github/
     └── workflows/
@@ -153,25 +171,34 @@ Azure-project-AKS/
 
 ### Run the application locally
 
-Docker is not required to preview the static website.
+Run PostgreSQL locally, create a database user with permission to create tables in the `public` schema, and provide its connection settings through the standard `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and `PGPASSWORD` environment variables. Then run:
 
-1. Extract/open the repository folder in VS Code.
-2. Open `index.html` in a browser, or use the VS Code Live Server extension.
-3. Confirm that the MCQ page loads and that answer selection, submission, score and retake behavior work.
+```bash
+npm ci
+npm test
+npm start
+```
+
+Open `http://localhost:3000`. The API creates the `quiz_attempts` table on startup.
 
 ### Dockerfile purpose
 
-The Dockerfile uses the Nginx stable Alpine image, removes the default Nginx web content, copies the static application files into `/usr/share/nginx/html/`, exposes port 80 and keeps Nginx in the foreground.
+The Dockerfile uses Node.js 22 Alpine, installs the locked production dependencies, runs as the unprivileged `node` user and listens on port 3000.
 
 ```dockerfile
-FROM nginx:stable-alpine
-
-RUN rm -rf /usr/share/nginx/html/*
-COPY index.html styles.css app.js /usr/share/nginx/html/
-
-EXPOSE 80
-CMD ["nginx", "-g", "daemon off;"]
+FROM node:22-alpine
+...
+EXPOSE 3000
+CMD ["node", "server.js"]
 ```
+
+### Attempt data and helper restrictions
+
+The PostgreSQL `quiz_attempts` table stores an attempt UUID, a browser-generated anonymous learner UUID, quiz ID, server-calculated score, total questions, percentage, duration, selected answers and submission time. The learner ID stays in that browser's local storage; clearing it starts a new history. There is no account or authentication, so this lab should not store personally identifiable or sensitive information and is not an exam-integrity system. The web app connects using the restricted `mcq_app` database role; the PostgreSQL bootstrap password is not given to the app.
+
+The Study Helper is a local, fixed-response learning aid; it does not call a third-party AI service or save questions. It only covers a short allowlist of Azure, Docker and Kubernetes fundamentals, refuses credential/personal-data requests, and caps each page session at five questions per minute (a client-side limit, not a security boundary).
+
+The in-cluster PostgreSQL StatefulSet is a single-instance learning setup, not a highly available production database. Use a managed database service and proper backup/restore, authentication and network controls for production.
 
 ---
 
@@ -411,18 +438,18 @@ The original starter manifest referenced Docker Hub. It was changed to the ACR i
 image: acrmcqlab1.azurecr.io/mcq-exam-app:latest
 ```
 
-The Deployment uses two replicas and exposes container port 80. Readiness and liveness probes check HTTP path `/`. Resource requests and limits are defined for the container.
+The Deployment uses three replicas and exposes container port 3000. The readiness probe checks `/api/health/ready` (including database connectivity), while the liveness probe checks `/api/health/live` independently. A startup probe allows time for PostgreSQL to become available.
 
 Current application resource settings:
 
 ```yaml
 resources:
   requests:
-    cpu: 50m
-    memory: 64Mi
-  limits:
-    cpu: 250m
+    cpu: 100m
     memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
 ```
 
 ### 10.2 Get the project files in Cloud Shell
@@ -444,36 +471,43 @@ ls -la k8s/
 grep "image:" k8s/deployment.yaml
 ```
 
-### 10.3 Apply namespace and deployment
+### 10.3 Create the database credential Secret and database
 
 ```bash
 kubectl apply -f k8s/namespace.yaml
-kubectl get namespaces
 
+read -s -p "PostgreSQL admin password: " DB_ADMIN_PASSWORD; echo
+read -s -p "Application database password: " APP_DB_PASSWORD; echo
+kubectl create secret generic mcq-db-credentials \
+  --namespace mcq-lab \
+  --from-literal=POSTGRES_DB=mcq_lab \
+  --from-literal=POSTGRES_USER=postgres \
+  --from-literal=POSTGRES_PASSWORD="$DB_ADMIN_PASSWORD" \
+  --from-literal=MCQ_APP_PASSWORD="$APP_DB_PASSWORD"
+unset DB_ADMIN_PASSWORD APP_DB_PASSWORD
+
+kubectl apply -f k8s/database.yaml
+kubectl rollout status statefulset/mcq-db -n mcq-lab
+```
+
+The two passwords are entered interactively and are not stored in the repository. The database init script uses the admin credential only during first-time database initialization, then the app uses the restricted `mcq_app` role. The initialization script runs only when the PostgreSQL data directory is empty. Keep the Secret private and rotate it using your cluster's normal secret-management process.
+
+### 10.4 Apply the application and Service
+
+```bash
 kubectl apply -f k8s/deployment.yaml
 kubectl get deployments -n mcq-lab
 kubectl get pods -n mcq-lab -o wide
-```
-
-The namespace is `mcq-lab`; the Deployment is `mcq-web` with two desired replicas.
-
-### 10.4 Apply the Service
-
-The Service manifest uses:
-
-- Name: `mcq-web-lb`
-- Namespace: `mcq-lab`
-- Type: `LoadBalancer`
-- Protocol: TCP
-- Service port: 80
-- Target port: 80 (named `http` in the Pod specification)
-- Selector: `app: mcq-web`
-
-Apply and check:
-
-```bash
 kubectl apply -f k8s/service.yaml
 kubectl get services -n mcq-lab
+```
+
+The namespace is `mcq-lab`; the Deployment is `mcq-web` with three desired replicas. The `mcq-db` Service is internal to the cluster; only the web Service is exposed externally.
+
+Check the application rollout and probes:
+
+```bash
+kubectl rollout status deployment/mcq-web -n mcq-lab
 kubectl get service mcq-web-lb -n mcq-lab --watch
 ```
 
@@ -484,6 +518,8 @@ http://<EXTERNAL-IP>
 ```
 
 The MCQ application was successfully accessed through the AKS Service's external IP.
+
+The LoadBalancer Service listens on port 80 and targets the application container's named `http` port (3000).
 
 > A Kubernetes `LoadBalancer` Service can provision Azure load-balancing and Public IP resources. These resources can incur charges. The Service was used for testing and should be recreated from `k8s/service.yaml` when the lab resumes if it was removed during cost cleanup.
 

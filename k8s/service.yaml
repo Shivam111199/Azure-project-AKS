@@ -3,12 +3,15 @@ kind: Service
 metadata:
   name: mcq-web-lb
   namespace: mcq-lab
+  labels:
+    app: mcq-web
 spec:
   type: LoadBalancer
   selector:
     app: mcq-web
   ports:
     - name: http
+      appProtocol: http
       port: 80
       targetPort: http
       protocol: TCP
