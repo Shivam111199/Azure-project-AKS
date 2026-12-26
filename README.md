@@ -489,241 +489,496 @@ The MCQ application was successfully accessed through the AKS Service's external
 
 ---
 
-## 11. Troubleshooting performed – Pods stuck in Pending
 
-### Symptom
+# 13. AKS Observability – Azure Monitor, Prometheus and Grafana
 
-After applying the Deployment, both Pods remained in `Pending` and the Deployment showed `0/2` ready replicas.
+## 13.1 Overview
 
-### Evidence from Kubernetes events
+We enabled Azure monitoring capabilities for our AKS cluster to monitor Kubernetes infrastructure, nodes, Pods, containers, application performance and network activity.
 
-```text
-FailedScheduling
-0/1 nodes are available: 1 Insufficient cpu.
-```
+Instead of deploying and maintaining a separate Prometheus server inside AKS, we are using Azure Monitor Managed Prometheus.
 
-### Node inspection findings
+Azure provides managed metrics collection agents, Prometheus-compatible metrics storage and integration with Grafana dashboards.
+<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/c28757fc-5643-4853-b08a-41076b0266e0" />
 
-The node was `Standard_DS2_v2` with 2 vCPUs. Kubernetes reported approximately 1900m allocatable CPU and 1897m CPU requests already allocated to existing system Pods and monitoring components.
+### Monitoring components
 
-The MCQ application requested 50m CPU per Pod. Two replicas therefore needed 100m CPU request, but the node had only about 3m of unreserved allocatable CPU at the time.
-
-Useful commands:
-
-```bash
-kubectl get nodes -o wide
-kubectl describe node <NODE_NAME>
-kubectl get events -n mcq-lab --sort-by=.lastTimestamp
-kubectl describe deployment mcq-web -n mcq-lab
-kubectl get pods -n mcq-lab -o wide
-```
-
-### Resolution
-
-The AKS node pool was scaled from 1 node to 2 nodes using the Azure Portal:
-
-1. Open **Kubernetes services → aks-mcq-lab**.
-2. Open **Node pools**.
-3. Select the existing system node pool (`agentpool`).
-4. Select **Scale node pool**.
-5. Change node count from 1 to 2.
-6. Apply the change.
-7. Wait for the new node to join and become `Ready`.
-8. Check the Pods again.
-
-After the node pool was scaled, both MCQ Pods reached `Running` status.
-
-### Learning
-
-Kubernetes scheduling considers a Pod's CPU and memory **requests** against the node's **allocatable** resources. Low actual CPU usage does not guarantee a Pod can be scheduled if the requested CPU capacity is already reserved.
+| Component | Responsibility |
+|---|---|
+| Azure Monitor | Central monitoring platform for Azure resources and applications |
+| Container Insights | AKS cluster, node, Pod and container monitoring |
+| Managed Prometheus | Prometheus-compatible metrics collection and storage |
+| Azure Monitor Workspace | Stores managed Prometheus metrics |
+| Log Analytics Workspace | Stores and queries collected logs and events |
+| Grafana | Visualizes metrics and logs through dashboards |
 
 ---
 
-## 12. Observability – next project phase
+## 13.2 Enable Monitoring During AKS Creation
 
-The next phase is to monitor the AKS cluster and MCQ application using Prometheus metrics and Grafana dashboards.
+During AKS cluster provisioning, we enabled the Azure monitoring integration and associated the monitoring workspace with our cluster.
 
-Known observations from the cluster:
+The monitoring configuration includes:
 
-- `ama-metrics` components were visible in the `kube-system` namespace, indicating Azure Monitor managed Prometheus collection components were present.
-- `ama-logs` components were also visible in `kube-system`.
-- Grafana was deployed separately by the learner. It is not being treated as Azure Managed Grafana in this document.
-- Prometheus data-source connectivity, metrics availability and dashboard configuration are to be verified and documented in the observability phase.
+- Azure Monitor Managed Prometheus integration.
+- Azure Monitor Workspace association.
+- Log Analytics Workspace for container log collection.
+- AKS monitoring through Container Insights.
 
-Planned observability work:
+The AKS cluster is:
 
-1. Identify the deployed Grafana workload and service.
-2. Verify the Prometheus endpoint/data source and authentication/network connectivity.
-3. Confirm Kubernetes and container metrics are arriving.
-4. Explore PromQL and labels.
-5. Build dashboards for cluster, node, namespace, Pod and container health.
-6. Add application-level monitoring and alerts.
+| Setting | Value |
+|---|---|
+| Cluster Name | aks-mcq-lab |
+| Region | South India |
+| Node Count | 2 |
+| Container Monitoring | Azure Monitor |
+| Metrics Collection | Managed Prometheus |
+| Grafana | Azure Portal Grafana visualization experience |
 
-Potential dashboard panels include:
-
-- Node CPU and memory utilization.
-- Node readiness and conditions.
-- Pod count by namespace and Pod phase.
-- Container CPU and memory usage.
-- Pod restarts and readiness.
-- Deployment desired vs available replicas.
-- Network receive/transmit metrics.
-- MCQ application availability and HTTP response behaviour.
-
-> Do not assume that the presence of `ama-metrics` alone proves Grafana is connected or that all desired metrics are available. Verify the data source and query results before documenting a dashboard as complete.
+Note: The Azure Portal monitoring experience is accessed through AKS Monitor (Insights) and Grafana-based dashboards. We did not deploy a separate Grafana Pod inside AKS.
 
 ---
 
-## 13. Cost management and shutdown
+## 13.3 Prometheus Metrics Collection Architecture
 
-This is a learning environment. Stop or delete chargeable resources when they are not needed.
+In a traditional self-managed Prometheus setup, we generally deploy:
 
-### AKS
+- Prometheus Server
+- Node Exporter
+- Kube-State-Metrics
+- cAdvisor or Kubelet metrics scraping
+- Prometheus scrape configuration
+- Grafana
 
-AKS can be stopped and restarted while preserving the cluster's Kubernetes objects. Use the supported AKS stop/start operation; do not manually stop the AKS-managed VM Scale Set instances.
+In our Azure Managed Prometheus setup, Azure provides the metrics collection agents and managed backend.
 
-The AKS Stop operation is available through Azure CLI/PowerShell. From Azure Cloud Shell (Bash), use the actual cluster resource group:
+### Metrics collection flow
+
+AKS Metrics Sources
+
+- Kube-State-Metrics
+- Kubelet
+- cAdvisor
+- Node Exporter
+- Supported custom application targets
+
+        |
+        v
+
+Azure Monitor Agent – ama-metrics
+
+        |
+        v
+
+Azure Monitor Workspace
+
+        |
+        v
+
+Grafana – Prometheus Data Source
+
+        |
+        v
+
+Dashboards and Metrics Visualization
+
+Azure manages the Prometheus-compatible metrics storage and query backend. We do not need to maintain a separate Prometheus Server and its TSDB inside our AKS cluster.
+
+---
+
+## 13.4 Azure Monitor Metrics Collector Components
+
+After enabling Managed Prometheus, the following monitoring components were found inside the kube-system namespace.
+
+Verification command:
 
 ```bash
-az aks stop \
-  --name aks-mcq-lab \
-  --resource-group <AKS_RESOURCE_GROUP>
+kubectl get pods -n kube-system | grep -E 'ama-metrics|ama-logs'
 ```
 
-To resume:
+### Observed components
+
+| Component | Kubernetes Resource | Running Instances | Responsibility |
+|---|---|---:|---|
+| ama-metrics | Deployment | 2 | Prometheus metrics collection |
+| ama-metrics-node | DaemonSet | 2 | Node-level metrics collection |
+| ama-metrics-ksm | Deployment | 1 | Kubernetes object-state metrics |
+| ama-metrics-operator-targets | Deployment | 1 | Scrape target configuration and management |
+
+### A. ama-metrics
+
+The main managed Prometheus collection deployment.
+
+Responsibilities:
+
+- Collects configured Prometheus targets.
+- Scrapes cluster-level metrics.
+- Collects metrics exposed by Kube-State-Metrics.
+- Supports configured custom scrape targets.
+- Forwards metrics to Azure Monitor Workspace.
+
+### B. ama-metrics-node
+
+Deployed as a DaemonSet.
+
+One collector Pod runs on each Linux worker node.
+
+It collects node-level metrics from supported endpoints, including:
+
+- Kubelet
+- cAdvisor
+- Node Exporter
+
+Examples of collected metrics:
+
+- Node CPU usage
+- Node memory usage
+- Disk utilization
+- Container CPU usage
+- Container memory usage
+- Container network traffic
+
+### C. ama-metrics-ksm
+
+Responsible for Kubernetes object-state metrics exposed through Kube-State-Metrics.
+
+Examples:
+
+- Pod status
+- Deployment replicas
+- Container restart counts
+- Node readiness
+- Namespace information
+
+### D. ama-metrics-operator-targets
+
+Responsible for processing and managing supported Prometheus scrape target configurations.
+
+It supports custom monitoring configurations such as ServiceMonitor and PodMonitor resources.
+
+It is not the primary metrics scraper.
+
+---
+
+## 13.5 Understanding Metrics Sources
+
+| Metrics Source | Information Collected |
+|---|---|
+| Kube-State-Metrics | Kubernetes object states and resource status |
+| Kubelet | Node and Pod runtime information |
+| cAdvisor | Container CPU, memory, filesystem and network metrics |
+| Node Exporter | Linux operating system metrics |
+| Custom Exporters | Application-specific or infrastructure-specific metrics |
+
+### Important distinction
+
+Kube-State-Metrics tells us the state of Kubernetes objects.
+
+cAdvisor provides container resource usage.
+
+Node Exporter provides operating-system-level metrics.
+
+Kubelet exposes node and Pod runtime information.
+
+Azure Monitor Agent collects supported metrics from these targets and forwards them to the managed Prometheus backend.
+
+Not every available metric is necessarily ingested. Actual collection depends on the enabled scrape targets and metrics collection profile.
+
+---
+
+## 13.6 Log Collection – Azure Monitor Agent
+
+Apart from metrics, we also enabled Azure Monitor log collection.
+
+Verification commands:
 
 ```bash
-az aks start \
-  --name aks-mcq-lab \
-  --resource-group <AKS_RESOURCE_GROUP>
+kubectl get pods -n kube-system | grep ama-logs
 ```
 
-After starting, verify:
+```bash
+kubectl get daemonsets,deployments -n kube-system | grep ama-logs
+```
+
+### Observed components
+
+| Component | Kubernetes Resource | Responsibility |
+|---|---|---|
+| ama-logs | DaemonSet | Node-level container log collection |
+| ama-logs-rs | Deployment | Cluster-level log collection |
+
+### Log collection flow
+
+AKS Containers and Kubernetes Events
+
+        |
+        v
+
+Azure Monitor Agent – ama-logs
+
+        |
+        v
+
+Log Analytics Workspace
+
+        |
+        v
+
+KQL Queries / Azure Monitor / Grafana
+
+Examples of log information:
+
+- Container stdout and stderr
+- Kubernetes events
+- Container inventory
+- Pod and workload information
+- Configured system and control-plane logs
+
+The exact log tables and collected categories depend on the configured Data Collection Rule.
+
+---
+
+## 13.7 Azure Monitor Workspaces
+
+We have an Azure Monitor Workspace associated with our AKS cluster.
+
+Its primary role in this architecture is storing managed Prometheus metrics.
+
+Metrics collection and storage flow:
+
+AKS Metrics Targets
+        |
+        v
+ama-metrics
+        |
+        v
+Azure Monitor Workspace
+        |
+        v
+Prometheus-Compatible Query API
+        |
+        v
+Grafana
+
+The workspace acts as the managed metrics backend, so we do not need to maintain Prometheus TSDB storage within our own AKS nodes.
+
+---
+
+## 13.8 Grafana Integration and Data Sources
+
+We access Grafana-based dashboards through:
+
+Azure Portal → Kubernetes Services → aks-mcq-lab → Monitor (Insights)
+
+We can also access Grafana-based dashboards through the Azure Monitor visualization experience.
+
+No separate Grafana application Pods were found inside our AKS cluster.
+
+### Observed Grafana Data Sources
+
+The Grafana query editor displayed the following data sources:
+
+| Data Source | Type | Purpose |
+|---|---|---|
+| Azure Monitor | Azure Monitor | Azure platform metrics and logs |
+| defaultazuremonitorworkspace-cin | Prometheus | Queries Managed Prometheus metrics |
+| Azure Data Explorer | Azure Data Explorer | Queries ADX data |
+| TestData | Test Data | Testing dashboards |
+
+The primary Prometheus data source is:
+
+`defaultazuremonitorworkspace-cin`
+
+We use this data source to query Kubernetes metrics through PromQL.
+
+The Azure Monitor data source can be used for Azure resource metrics and Log Analytics queries, depending on its configuration and permissions.
+
+---
+
+## 13.9 Container Insights
+
+Container Insights is available through:
+
+Azure Portal → Kubernetes Services → aks-mcq-lab → Monitor (Insights)
+
+It provides monitoring views for:
+
+- Cluster overview
+- Node health
+- Controllers
+- Containers
+- Networking
+- Kubernetes events
+- Namespace resource utilization
+
+Observed cluster information included:
+
+- Two Ready nodes.
+- Pod status distribution.
+- Namespace CPU usage.
+- Kubernetes events.
+- Network traffic visualizations.
+
+This provides an Azure Portal-based overview of AKS health without requiring us to build every visualization manually.
+
+---
+
+## 13.10 Verification Commands
+
+### Check metrics collectors
+
+```bash
+kubectl get pods -n kube-system | grep ama-metrics
+```
+
+### Check log collectors
+
+```bash
+kubectl get pods -n kube-system | grep ama-logs
+```
+
+### Check monitoring DaemonSets and Deployments
+
+```bash
+kubectl get daemonsets,deployments -n kube-system | grep -E 'ama-metrics|ama-logs'
+```
+
+### Check all Kubernetes monitoring resources
+
+```bash
+kubectl get pods -n kube-system -o wide
+```
+
+### Check AKS node health
 
 ```bash
 kubectl get nodes
-kubectl get pods -A
 ```
 
-Allow time for the nodes and workloads to become ready.
+### Explore Azure Managed Prometheus Agent
 
-### Other resources
+The managed metrics agent exposes a Prometheus-compatible agent interface.
 
-| Resource | Cost / cleanup consideration |
+Using an authorized and available port-forward connection, inspect:
+
+```text
+/config
+/service-discovery
+/targets
+```
+
+These endpoints help investigate:
+
+- Loaded scrape configuration
+- Discovered scrape targets
+- Target health
+- Last scrape information
+- Scrape failures
+
+---
+
+## 13.11 Current Observability Architecture
+
+```mermaid
+flowchart LR
+    %% ===== Styling (High-contrast for GitHub Light & Dark modes) =====
+    classDef src fill:#e8f0fe,stroke:#1a73e8,stroke-width:1.5px,color:#0d2b5c;
+    classDef metrics fill:#ccfbf1,stroke:#0d9488,stroke-width:1.5px,color:#115e59;
+    classDef logs fill:#f3e8fd,stroke:#7e22ce,stroke-width:1.5px,color:#3b0764;
+    classDef storeM fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12;
+    classDef storeL fill:#dbeafe,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e;
+    classDef viz fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d;
+    classDef next fill:#fce7f3,stroke:#be185d,stroke-width:1.5px,stroke-dasharray: 4 3,color:#831843;
+
+    %% ===== 1. Sources =====
+    subgraph SG_SRC["1. AKS Sources (aks-mcq-lab | 2 Nodes)"]
+        direction TB
+        KSM["Kube-State-Metrics<br/><i>(Object states)</i>"]:::src
+        NODE["Kubelet / cAdvisor /<br/>Node Exporter<br/><i>(Node &amp; container usage)</i>"]:::src
+        LOGSRC["Container stdout/stderr<br/>K8s Events &amp; Inventory"]:::src
+    end
+
+    %% ===== 2. Collectors =====
+    subgraph SG_COL["2. Collectors (kube-system)"]
+        direction TB
+        subgraph SG_AM["Managed Prometheus Agents"]
+            direction TB
+            AM1["<code>ama-metrics</code><br/>Deployment × 2"]:::metrics
+            AMN["<code>ama-metrics-node</code><br/>DaemonSet × 2"]:::metrics
+            AMK["<code>ama-metrics-ksm</code><br/>Deployment × 1"]:::metrics
+            AMO["<code>ama-metrics-operator-targets</code><br/>Deployment × 1 <i>(CRDs)</i>"]:::metrics
+        end
+        subgraph SG_AL["Log Agents"]
+            direction TB
+            AL1["<code>ama-logs</code> (DaemonSet)<br/><code>ama-logs-rs</code> (Deployment)"]:::logs
+        end
+    end
+
+    KSM --> AMK --> AM1
+    NODE --> AMN
+    AMO -.->|Configures targets| AM1
+    LOGSRC --> AL1
+
+    %% ===== 3. Managed Storage =====
+    subgraph SG_STORE["3. Azure Managed Backends"]
+        direction TB
+        AMW[("<b>Azure Monitor Workspace</b><br/><code>defaultazuremonitorworkspace-cin</code><br/>Managed Prometheus TSDB")]:::storeM
+        LAW[("<b>Log Analytics Workspace</b><br/>Logs &amp; Events Storage<br/><i>(Governed by DCR)</i>")]:::storeL
+    end
+
+    AM1 ==>|Metrics| AMW
+    AMN ==>|Metrics| AMW
+    AL1 ==>|Logs| LAW
+
+    %% ===== 4. Visualization & Alerting =====
+    subgraph SG_VIZ["4. Visualization &amp; Query"]
+        direction TB
+        GRAF["<b>Grafana Dashboards</b><br/>Azure Portal Grafana<br/><i>PromQL &amp; KQL</i>"]:::viz
+        CI["<b>Container Insights</b><br/>AKS Monitor (Insights)"]:::viz
+        ALERT["<b>Next Phase: Alerting</b><br/>Azure Monitor &amp; Prometheus<br/>Alert Rules → Notifications"]:::next
+    end
+
+    AMW -->|PromQL| GRAF
+    AMW --> CI
+    LAW -->|KQL| GRAF
+    LAW --> CI
+    AMW -.-> ALERT
+    LAW -.-> ALERT
+```
+
+---
+
+## 13.12 Upcoming Observability Work
+
+The next implementation activities are:
+
+1. Verify Data Collection Rules and Prometheus scrape configuration.
+2. Inspect actual Prometheus scrape targets.
+3. Validate metrics ingestion in Azure Monitor Workspace.
+4. Verify log ingestion in Log Analytics Workspace.
+5. Build custom AKS Cluster Overview dashboard.
+6. Build Node Health dashboard.
+7. Build Namespace and Pod monitoring dashboard.
+8. Build MCQ application monitoring dashboard.
+9. Configure Azure Monitor and Prometheus alerts.
+10. Configure notification routing and operational alerts.
+
+### Final architecture summary
+
+| Monitoring Layer | Service |
 |---|---|
-| AKS worker nodes | Compute charges while running; stopping AKS deallocates the node compute |
-| Managed disks | Can continue to incur storage charges after compute is stopped |
-| ACR Basic | Continues to incur registry charges while retained |
-| Kubernetes LoadBalancer Service | Can create Azure networking resources and Public IP charges; delete the Service if not needed and recreate it from YAML later |
-| Standalone web VMs | Use **Stop** in the VM Overview and confirm **Stopped (deallocated)** |
-| NAT Gateway | Continues charging while provisioned; delete if no longer needed |
-| Public IPs | Check whether each IP is still associated or needed; delete unused IPs carefully |
-| Other Load Balancers | Review rules, frontends and Public IP associations before deleting |
+| Metrics Sources | Kube-State-Metrics, Kubelet, cAdvisor, Node Exporter |
+| Metrics Collection | Azure Monitor Agent – ama-metrics |
+| Metrics Storage | Azure Monitor Workspace |
+| Log Collection | Azure Monitor Agent – ama-logs |
+| Log Storage | Log Analytics Workspace |
+| Visualization | Grafana / Azure Monitor Insights |
+| Query Language | PromQL for metrics, KQL for logs |
+| Alerting | Azure Monitor Alerts and Prometheus alert rules |
 
-Use **Cost Management + Billing → Cost analysis** to review actual usage. Free credits do not make every Azure resource free.
+The objective is to establish centralized AKS observability covering infrastructure health, Kubernetes workloads, containers, application performance and network behavior.
 
-### Recreate the application Service when resuming
 
-If `mcq-web-lb` was deleted during shutdown, recreate it after AKS is running:
-
-```bash
-kubectl apply -f k8s/service.yaml
-kubectl get service mcq-web-lb -n mcq-lab --watch
-```
-
-A new external IP may be assigned.
-
----
-
-## 14. Useful commands reference
-
-### AKS / nodes
-
-```bash
-kubectl get nodes -o wide
-kubectl describe node <NODE_NAME>
-kubectl get pods -A
-```
-
-### Application namespace and workloads
-
-```bash
-kubectl get namespaces
-kubectl get deployments -n mcq-lab
-kubectl get replicasets -n mcq-lab
-kubectl get pods -n mcq-lab -o wide
-kubectl get services -n mcq-lab
-kubectl get events -n mcq-lab --sort-by=.lastTimestamp
-```
-
-### Application logs and inspection
-
-```bash
-kubectl logs deployment/mcq-web -n mcq-lab
-kubectl describe deployment mcq-web -n mcq-lab
-kubectl describe pod <POD_NAME> -n mcq-lab
-```
-
-### Scaling
-
-```bash
-kubectl scale deployment mcq-web --replicas=3 -n mcq-lab
-kubectl get pods -n mcq-lab -o wide
-```
-
-### ACR repository and tags
-
-```bash
-az acr repository list --name acrmcqlab1 --output table
-
-az acr repository show-tags \
-  --name acrmcqlab1 \
-  --repository mcq-exam-app \
-  --output table
-```
-
----
-
-## 15. Current progress summary
-
-| Area | Status |
-|---|---|
-| MCQ application source code | Completed |
-| GitHub repository upload | Completed |
-| ACR creation | Completed |
-| Entra App Registration | Completed |
-| GitHub OIDC federated credential | Configured |
-| ACR push permission for GitHub identity | Assigned |
-| GitHub repository secrets | Added |
-| GitHub Actions build-and-push workflow | Successful |
-| Image visible in ACR | Verified (`mcq-exam-app`) |
-| AKS cluster creation | Completed |
-| AKS-to-ACR image pull check | Successful |
-| Kubernetes namespace and Deployment | Applied |
-| Initial CPU scheduling issue | Diagnosed and resolved by scaling node pool from 1 to 2 |
-| MCQ Pods | Both reached Running |
-| Kubernetes LoadBalancer Service | Created and tested; external website accessible |
-| AKS cost-saving shutdown | Performed/planned; verify current power state in Azure before resuming |
-| Prometheus / Azure Monitor metrics | Collection components observed; detailed metrics verification pending |
-| Self-managed Grafana | Deployed; data-source/dashboard work is next |
-| Route Table / UDR | Notes and practical exercise pending |
-| Azure Bastion | Notes and practical exercise pending |
-| Public DNS delegation / Hostinger domain | Notes covered; real domain setup not performed |
-
----
-
-## 16. Important security notes
-
-- Do not commit Azure IDs as ordinary source configuration if they are being used as credentials; use GitHub repository secrets for workflow values.
-- Never commit passwords, personal access tokens, service-principal secrets or private SSH keys.
-- Use OIDC federation instead of long-lived Azure client secrets for GitHub Actions.
-- Grant the GitHub identity only the ACR push permission it requires, scoped to the registry/repository as supported by the registry's permission mode.
-- Grant AKS only the ACR pull permission it requires.
-- Do not expose VM SSH/RDP ports publicly for convenience. Use a secure management path such as Azure Bastion or an approved private connection.
-- Review Azure costs before provisioning AKS nodes, Public IPs, Load Balancers, NAT Gateway, Bastion or monitoring resources.
-
----
-
-## 17. Next learning focus
 
 Continue from the running/stopped AKS lab state by verifying the cluster, Grafana deployment and Prometheus data source. Then build observability dashboards and alerts for the MCQ application and AKS cluster.
