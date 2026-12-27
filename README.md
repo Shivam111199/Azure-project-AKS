@@ -1,3 +1,6 @@
+![Azure MCQ Exam App Banner](<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/daab9e29-2997-40ca-9f70-ba6f2cdffc9b" />
+)
+
 # Azure MCQ Exam App – GitHub Actions, ACR, AKS and PostgreSQL
 
 A hands-on cloud-native learning project that builds and deploys a Node.js MCQ application to Azure Kubernetes Service (AKS). The project demonstrates a source-to-container workflow with GitHub Actions, OpenID Connect (OIDC), Azure Container Registry (ACR), Kubernetes Deployments and Services, and a persistent PostgreSQL database running inside AKS.
@@ -110,6 +113,9 @@ The Study Helper is an offline, fixed-response feature. It does not call a third
 
 ### End-to-end architecture
 
+![End-to-End Architecture](<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/0c3f3d0e-bf12-4458-9fa5-d55c00424c3c" />
+)
+
 ```mermaid
 flowchart TB
     DEV[Developer / VS Code] -->|Commit or push| GH[GitHub repository: enhance]
@@ -192,6 +198,16 @@ Azure-project-AKS/
 ├── package-lock.json
 ├── Dockerfile
 ├── .dockerignore
+├── docs/
+│   └── images/
+│       ├── banner.png
+│       ├── architecture.png
+│       ├── database-connection.png
+│       ├── k8s-security-probes.png
+│       ├── cicd-oidc.png
+│       ├── troubleshooting.png
+│       ├── observability.png
+│       └── useful-commands.png
 ├── k8s/
 │   ├── namespace.yaml
 │   ├── deployment.yaml
@@ -213,6 +229,7 @@ Azure-project-AKS/
 | `package-lock.json` | Reproducible dependency versions for `npm ci` |
 | `Dockerfile` | Creates the Node.js container image |
 | `.dockerignore` | Excludes unnecessary files from the Docker build context |
+| `docs/images/` | Visual architecture, pipeline, troubleshooting and cheat-sheet diagrams |
 | `k8s/namespace.yaml` | Creates the `mcq-lab` namespace |
 | `k8s/deployment.yaml` | Runs the three Node.js application replicas |
 | `k8s/service.yaml` | Exposes the app through the LoadBalancer Service |
@@ -255,6 +272,9 @@ On the **first initialization of an empty PostgreSQL data directory**, the image
 ## 6. Kubernetes resources
 
 All application and database resources are placed in namespace `mcq-lab`.
+
+![Kubernetes Security and Health Probes](<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/1144d0d2-61e7-483a-9f59-79ff9522b002" />
+)
 
 ### 6.1 Application Deployment: `mcq-web`
 
@@ -365,6 +385,9 @@ The AKS Free management tier does not make worker-node compute, managed disks, p
 ---
 
 ## 8. GitHub Actions and ACR
+
+![CI/CD Pipeline and OIDC Identity](<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/c3e1dc96-2825-4604-8953-a30534b02cc3" />
+)
 
 ### 8.1 Build workflow
 
@@ -495,7 +518,7 @@ If the Secret already exists, do not blindly create it again. Check its name and
 ```bash
 kubectl get secret mcq-db-credentials -n mcq-lab
 kubectl get secret mcq-db-credentials -n mcq-lab \
-  -o go-template='{{range $k, $v := .data}}{{printf "%s\\n" $k}}{{end}}'
+  -o go-template='{{range $k, $v := .data}}{{printf "%s\n" $k}}{{end}}'
 ```
 
 Never print, commit or share decoded Secret values.
@@ -602,6 +625,9 @@ The app deliberately does **not** use the PostgreSQL administrator password. `PO
 
 ### Connection path
 
+![Database Connection and Persistence](<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/b778810c-d5fc-45de-ba16-91858c88aa72" />
+)
+
 ```mermaid
 flowchart LR
     APP[mcq-web Pod] -->|PGHOST=mcq-db\nPGPORT=5432| DNS[Kubernetes Service DNS]
@@ -671,7 +697,7 @@ kubectl get events -n mcq-lab --sort-by=.lastTimestamp
 
 ```bash
 kubectl get deployment mcq-web -n mcq-lab \
-  -o jsonpath='{.spec.template.spec.containers[?(@.name=="mcq-web")].image}{"\\n"}'
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="mcq-web")].image}{"\n"}'
 ```
 
 ### Confirm application environment-variable names without printing secrets
@@ -705,6 +731,8 @@ The website's successful opening and the Kubernetes replica/storage states were 
 ---
 
 ## 12. Troubleshooting
+
+![Troubleshooting Quick-Fix Guide]
 
 ### `mcq-web already exists`
 
@@ -788,6 +816,9 @@ A rollback changes the application Deployment revision. It does not roll back da
 ---
 
 ## 13. Observability
+
+![Observability and Monitoring Stack](<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/2a089e13-098b-48d3-9e5f-81585ddea5b3" />
+)
 
 The AKS cluster was integrated with Azure Monitor. The observed components in `kube-system` included:
 
@@ -884,6 +915,9 @@ Stopping AKS does not delete ACR or automatically remove every billable Azure re
 
 ## 16. Useful commands
 
+![Useful Commands Cheat Sheet](<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/4853d21f-ab14-4eed-905f-894e960cacfe" />
+)
+
 ### AKS connection
 
 ```bash
@@ -977,4 +1011,3 @@ The project is complete as a working learning deployment. Further production-ori
 | Public access | Application opened through LoadBalancer external IP |
 | Observability | Azure Monitor / Managed Prometheus integration present |
 
-> **Maintenance note:** Keep this README aligned with the live `enhance` branch. Before publishing a new image tag or changing Kubernetes configuration, verify the actual workflow, manifests and GitHub Actions run. The deployment image tag recorded in this lab is `e2eaf78c37cdd036d10bced9c48a2f8f11bb2467`; verify the corresponding workflow run if you need an auditable source-commit mapping.
