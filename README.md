@@ -1,984 +1,980 @@
-# Azure MCQ Exam App – GitHub Actions, ACR and AKS Lab
+# Azure MCQ Exam App – GitHub Actions, ACR, AKS and PostgreSQL
 
-A hands-on cloud-native project used to learn the end-to-end container and Kubernetes workflow without requiring Docker Desktop on the developer laptop.
+A hands-on cloud-native learning project that builds and deploys a Node.js MCQ application to Azure Kubernetes Service (AKS). The project demonstrates a source-to-container workflow with GitHub Actions, OpenID Connect (OIDC), Azure Container Registry (ACR), Kubernetes Deployments and Services, and a persistent PostgreSQL database running inside AKS.
 
-The application is a small static MCQ exam website built with HTML, CSS and JavaScript, served by Nginx inside a Docker container. GitHub Actions builds the Docker image in a hosted runner and pushes it to Azure Container Registry (ACR). Azure Kubernetes Service (AKS) pulls the image and runs the application in Kubernetes Pods.
+The `enhance` branch adds server-side quiz scoring, persistent attempt history, a restricted PostgreSQL application user, an offline Study Helper, health probes, resource controls and container security settings.
 
-<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/c34ad435-780b-46e2-88cf-5fe87d8b7c81" />
+> **Project status (27 December 2026):** The PostgreSQL StatefulSet was reported as `1/1` ready; the 5 GiB PVC and PV were `Bound`; all three `mcq-web` Pods were running; and the application was opened successfully through the AKS LoadBalancer. The individual application features and persistence behaviour should still be checked with the test checklist in this README.
 
 ---
 
-## 1. Project objectives
+## Contents
 
-- Build a simple MCQ exam website.
-- Store application source code and Kubernetes manifests in GitHub.
-- Build a Docker image without a local Docker Engine.
-- Authenticate GitHub Actions to Azure using OpenID Connect (OIDC) federation.
-- Push the image to Azure Container Registry.
-- Deploy the image to Azure Kubernetes Service.
-- Expose the application through a Kubernetes `LoadBalancer` Service.
-- Practise Kubernetes scheduling, resource requests/limits, scaling and troubleshooting.
-- Continue with Prometheus/Grafana monitoring and observability.
+- [1. Project overview](#1-project-overview)
+- [2. Application features](#2-application-features)
+- [3. Architecture](#3-architecture)
+- [4. Repository structure](#4-repository-structure)
+- [5. Application and database design](#5-application-and-database-design)
+- [6. Kubernetes resources](#6-kubernetes-resources)
+- [7. Azure resources](#7-azure-resources)
+- [8. GitHub Actions and ACR](#8-github-actions-and-acr)
+- [9. Deploying the `enhance` branch](#9-deploying-the-enhance-branch)
+- [10. Understanding the database connection](#10-understanding-the-database-connection)
+- [11. Verification and testing](#11-verification-and-testing)
+- [12. Troubleshooting](#12-troubleshooting)
+- [13. Observability](#13-observability)
+- [14. Security and production considerations](#14-security-and-production-considerations)
+- [15. Cost management and shutdown](#15-cost-management-and-shutdown)
+- [16. Useful commands](#16-useful-commands)
+- [17. Learning outcomes](#17-learning-outcomes)
 
-## 2. High-level architecture
+---
+
+## 1. Project overview
+
+### Goals
+
+- Build a browser-based multiple-choice exam application for Azure, Docker and Kubernetes learning.
+- Serve the front end and API from a Node.js 22 container.
+- Calculate quiz scores on the server rather than trusting browser-submitted scores.
+- Store anonymous quiz attempts in PostgreSQL and show attempt history in the application.
+- Run the app with three Kubernetes replicas.
+- Run PostgreSQL as a single-replica StatefulSet with persistent storage.
+- Build and publish the container image from GitHub Actions without needing Docker Desktop on the developer laptop.
+- Authenticate GitHub Actions to Azure using OIDC workload identity federation.
+- Pull the image from ACR into AKS using the AKS kubelet managed identity.
+- Practise Kubernetes configuration, Secrets, ConfigMaps, probes, scheduling, storage, Services and monitoring.
+
+### Current project identifiers
+
+| Item | Value |
+|---|---|
+| GitHub repository | `Shivam111199/Azure-project-AKS` |
+| Feature branch | `enhance` |
+| ACR | `acrmcqlab1` |
+| ACR login server | `acrmcqlab1.azurecr.io` |
+| ACR repository | `mcq-exam-app` |
+| AKS cluster | `aks-mcq-lab` |
+| AKS resource group | `RG-AKS-LEARN` |
+| AKS location shown in Portal | India South Central |
+| Kubernetes namespace | `mcq-lab` |
+| App Deployment | `mcq-web` |
+| App Service | `mcq-web-lb` |
+| Database StatefulSet | `mcq-db` |
+| Database Service | `mcq-db` (headless Service) |
+| Database PVC | `mcq-db-data` |
+
+Do not commit subscription IDs, tenant IDs, client IDs, passwords, external IP addresses or other environment-specific secrets to this README. Retrieve the current values from Azure Portal when needed.
+
+---
+
+## 2. Application features
+
+The enhanced application has four main areas:
+
+| Page | Purpose |
+|---|---|
+| Home | Landing page and navigation to the learning features |
+| Practice | Multiple-choice practice across Azure, Docker and Kubernetes topics |
+| My Attempts | Displays previous quiz attempts stored by the API in PostgreSQL |
+| Study Helper | Offline, fixed-response learning helper for a limited set of cloud topics |
+
+### Quiz workflow
+
+1. The browser requests the quiz content from the application.
+2. The learner selects answers and submits an attempt.
+3. The Node.js API validates the request and calculates the score on the server.
+4. The API writes the attempt to PostgreSQL.
+5. The application displays the result and retrieves recent attempts for the learner.
+
+The enhanced question set contains 15 questions, presented in groups of five. The server is the authority for the calculated score; browser-supplied values should not be treated as trusted scoring data.
+
+### Attempt history
+
+The application stores anonymous attempt information in PostgreSQL. The project documentation describes fields including:
+
+- Attempt UUID and browser-generated anonymous learner UUID.
+- Quiz ID, total questions, score and percentage.
+- Duration and selected answers.
+- Submission timestamp.
+
+The anonymous learner identifier is kept in that browser's local storage. Clearing browser storage can result in a new learner identifier and therefore a separate attempt history. The application does not provide user accounts or authentication.
+
+### Study Helper
+
+The Study Helper is an offline, fixed-response feature. It does not call a third-party AI service. It is restricted to an allowlist of learning topics and includes request restrictions. Its client-side rate limit is a user-experience safeguard, not a server-side security boundary.
+
+---
+
+## 3. Architecture
+
+### End-to-end architecture
 
 ```mermaid
-flowchart LR
-    %% ===== Styling (High-contrast for GitHub Light & Dark modes) =====
-    classDef dev fill:#e8f0fe,stroke:#1a73e8,stroke-width:1.5px,color:#0d2b5c;
-    classDef github fill:#f3e8fd,stroke:#7e22ce,stroke-width:1.5px,color:#3b0764;
-    classDef auth fill:#fef3c7,stroke:#d97706,stroke-width:1.5px,stroke-dasharray: 4 3,color:#78350f;
-    classDef acr fill:#ccfbf1,stroke:#0d9488,stroke-width:1.5px,color:#115e59;
-    classDef aks fill:#dbeafe,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e;
-    classDef pod fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d;
-    classDef net fill:#e0e7ff,stroke:#4f46e5,stroke-width:1.5px,color:#1e1b4b;
-    classDef obs fill:#fce7f3,stroke:#be185d,stroke-width:1.5px,stroke-dasharray: 4 3,color:#831843;
+flowchart TB
+    DEV[Developer / VS Code] -->|Commit or push| GH[GitHub repository: enhance]
+    GH -->|Push trigger| GHA[GitHub Actions workflow]
+    GHA <-->|OIDC token exchange| ENTRA[Microsoft Entra ID App Registration]
+    GHA -->|Build and push image| ACR[Azure Container Registry\nacrmcqlab1.azurecr.io]
+    ACR -->|AcrPull via kubelet identity| AKS[AKS cluster: aks-mcq-lab]
 
-    %% ===== 1. Source & CI =====
-    subgraph SG_DEV["1. Local & Source"]
-        direction TB
-        VSC["VS Code<br/>HTML / CSS / JS + Dockerfile<br/><i>(No local Docker Desktop)</i>"]:::dev
-        REPO["GitHub Repository<br/><b>Azure-project-AKS</b><br/>Branch: <code>main</code> | <code>k8s/</code>"]:::github
-        VSC -->|Upload / Commit| REPO
+    subgraph NS[Namespace: mcq-lab]
+      SVC[mcq-web-lb\nLoadBalancer :80 → :3000]
+      subgraph APP[Deployment: mcq-web · 3 replicas]
+        P1[Node.js app Pod 1]
+        P2[Node.js app Pod 2]
+        P3[Node.js app Pod 3]
+      end
+      DBSVC[mcq-db\nHeadless Service :5432]
+      DB[StatefulSet: mcq-db\nPostgreSQL 16 · 1 replica]
+      PVC[PVC: mcq-db-data\n5 GiB · ReadWriteOnce]
+      SECRET[Kubernetes Secret\nmcq-db-credentials]
+      CM[ConfigMap\nmcq-db-init]
+      P1 --> DBSVC
+      P2 --> DBSVC
+      P3 --> DBSVC
+      DBSVC --> DB
+      DB --- PVC
+      SECRET -. credentials .-> DB
+      SECRET -. app DB password .-> P1
+      SECRET -. app DB password .-> P2
+      SECRET -. app DB password .-> P3
+      CM -. first-time DB initialization .-> DB
+      APP --> SVC
     end
+    AKS --> NS
+    USER[Browser] -->|HTTP :80| SVC
 
-    subgraph SG_CI["2. CI Pipeline (GitHub-Hosted)"]
-        direction TB
-        GHA["GitHub Actions<br/><code>build-push-acr.yml</code><br/>Docker Buildx"]:::github
-        ENTRA["Microsoft Entra ID<br/>App Reg: <code>github-acr-mcq-lab</code><br/><i>OIDC Federation (No Secrets)</i>"]:::auth
-        GHA -.->|"1. OIDC Token Exchange<br/>(github-main-acr)"| ENTRA
-        ENTRA -.->|"2. Short-lived Azure Token<br/>Role: <b>AcrPush</b>"| GHA
+    subgraph OBS[Azure monitoring integration]
+      AMA[Azure Monitor agents\nama-metrics / ama-logs]
+      AMW[Azure Monitor Workspace\nManaged Prometheus metrics]
+      LAW[Log Analytics Workspace\ncontainer logs and events]
+      GRAF[Azure Portal Grafana-based dashboards\nand Container Insights]
+      AMA --> AMW
+      AMA --> LAW
+      AMW --> GRAF
+      LAW --> GRAF
     end
-
-    REPO -->|Push to main /<br/>manual trigger| GHA
-
-    %% ===== 3. Registry =====
-    subgraph SG_ACR["3. Container Registry (rg-webapp-lab)"]
-        direction TB
-        ACR["Azure Container Registry<br/><b>acrmcqlab1.azurecr.io</b><br/>Basic SKU | Central India<br/><i>Admin User: Disabled</i>"]:::acr
-        IMG[("Image: <code>mcq-exam-app</code><br/>Tags: <code>:latest</code> &amp; <code>:&lt;sha&gt;</code>")]:::acr
-        ACR --- IMG
-    end
-
-    GHA ==>|"<b>AcrPush</b><br/>(Temporary ACR Token)"| ACR
-
-    %% ===== 4. AKS Cluster =====
-    subgraph SG_AKS["4. AKS Cluster: aks-mcq-lab (South India | Free Tier)"]
-        direction TB
-        MI["AKS Kubelet Managed Identity<br/>Role: <b>AcrPull</b>"]:::auth
-
-        subgraph SG_NS["Namespace: mcq-lab"]
-            direction TB
-            DEP["Deployment: <b>mcq-web</b><br/>Replicas: 2 | Probes: HTTP /<br/>Req: 50m / 64Mi | Lim: 250m / 128Mi"]:::aks
-
-            subgraph SG_NODES["Node Pool: agentpool (2 × Standard_DS2_v2, Ubuntu)"]
-                direction LR
-                P1["<b>MCQ Pod 1</b><br/>Nginx Alpine :80"]:::pod
-                P2["<b>MCQ Pod 2</b><br/>Nginx Alpine :80"]:::pod
-            end
-
-            SVC["Service: <b>mcq-web-lb</b><br/>Type: LoadBalancer | TCP :80"]:::net
-
-            DEP --> P1
-            DEP --> P2
-            P1 --> SVC
-            P2 --> SVC
-        end
-
-        subgraph SG_OBS["kube-system / Next Phase: Observability"]
-            direction LR
-            PROM["Prometheus<br/><code>ama-metrics</code>"]:::obs
-            LOGS["Logs<br/><code>ama-logs</code>"]:::obs
-            GRAF["Grafana<br/><i>(Self-Managed)</i>"]:::obs
-            PROM -.-> GRAF
-        end
-    end
-
-    %% Manual Deploy via Cloud Shell
-    CS["Azure Cloud Shell (Bash)<br/><code>kubectl apply -f k8s/</code>"]:::dev
-    REPO -.->|git clone| CS
-    CS -.->|Manual CD| DEP
-
-    %% ACR Pull Path
-    MI -.->|Authenticates| ACR
-    ACR ==>|"<b>AcrPull</b><br/>(az aks check-acr verified)"| DEP
-
-    %% ===== 5. User Access =====
-    USER(["User Browser<br/><code>http://&lt;EXTERNAL-IP&gt;:80</code>"]):::net
-    SVC ==> USER
+    AKS -. telemetry .-> AMA
 ```
 
-### Main resource names
+### Request flow
 
-| Resource | Name / value | Notes |
-|---|---|---|
-| GitHub owner | `Shivam111199` | Personal GitHub account |
-| GitHub repository | `Azure-project-AKS` | Application and deployment source |
-| ACR | `acrmcqlab1` | Basic SKU; Central India was selected |
-| ACR login server | `acrmcqlab1.azurecr.io` | Registry endpoint |
-| ACR repository | `mcq-exam-app` | Container image repository |
-| Image tag | `latest` | A commit-SHA tag is also pushed |
-| AKS cluster | `aks-mcq-lab` | Region selected in the Azure Portal based on node-pool availability |
-| Kubernetes namespace | `mcq-lab` | Isolated namespace for the application |
-| Kubernetes Deployment | `mcq-web` | Desired replica count: 2 |
-| Kubernetes Service | `mcq-web-lb` | Type: `LoadBalancer`, TCP port 80 |
-| Application container port | `80` | Nginx HTTP port |
+1. A user opens the public IP assigned to `mcq-web-lb` on port 80.
+2. The Service selects Pods labelled `app: mcq-web` and forwards traffic to container port 3000.
+3. The Node.js API handles the request.
+4. For database operations, the app resolves `mcq-db` inside the `mcq-lab` namespace and connects over TCP port 5432.
+5. PostgreSQL stores attempt data on the persistent volume mounted through `mcq-db-data`.
 
-**Resource group note:** The ACR was created in `rg-webapp-lab`. The AKS cluster's resource group should be taken from the AKS Overview page in the Azure Portal. AKS also creates a separate managed resource group for its infrastructure; do not confuse the two.
+### Build and deployment separation
+
+The current workflow is **CI plus manual deployment**:
+
+- **CI:** GitHub Actions checks out the source, builds the image and pushes tags to ACR.
+- **Deployment (CD):** The Kubernetes manifests are applied or the existing Deployment is edited through Azure Portal / Cloud Shell.
+
+A successful image build does not, by itself, update the running AKS Pods. The Deployment must be updated to use the new immutable image tag.
 
 ---
 
-## 3. Application files
+## 4. Repository structure
 
-The repository contains the following project files:
+The project documentation identifies the following source and deployment files. Verify the live `enhance` branch tree before changing paths or adding further files.
 
 ```text
 Azure-project-AKS/
-│
-├── index.html                 # MCQ application page
-├── styles.css                 # Application styling
-├── app.js                     # Questions, answer selection and scoring
-├── Dockerfile                 # Nginx container image instructions
-├── .dockerignore              # Files excluded from Docker build context
-│
+├── index.html
+├── styles.css
+├── app.js
+├── server.js
+├── server.test.js
+├── package.json
+├── package-lock.json
+├── Dockerfile
+├── .dockerignore
 ├── k8s/
-│   ├── namespace.yaml          # Creates namespace mcq-lab
-│   ├── deployment.yaml         # Deploys two application replicas
-│   └── service.yaml            # Exposes the Pods through LoadBalancer
-│
+│   ├── namespace.yaml
+│   ├── deployment.yaml
+│   ├── service.yaml
+│   └── database.yaml
 └── .github/
     └── workflows/
-        └── build-push-acr.yml  # Builds and pushes image to ACR
+        └── build-push-acr.yml
 ```
 
-### Run the application locally
-
-Docker is not required to preview the static website.
-
-1. Extract/open the repository folder in VS Code.
-2. Open `index.html` in a browser, or use the VS Code Live Server extension.
-3. Confirm that the MCQ page loads and that answer selection, submission, score and retake behavior work.
-
-### Dockerfile purpose
-
-The Dockerfile uses the Nginx stable Alpine image, removes the default Nginx web content, copies the static application files into `/usr/share/nginx/html/`, exposes port 80 and keeps Nginx in the foreground.
-
-```dockerfile
-FROM nginx:stable-alpine
-
-RUN rm -rf /usr/share/nginx/html/*
-COPY index.html styles.css app.js /usr/share/nginx/html/
-
-EXPOSE 80
-CMD ["nginx", "-g", "daemon off;"]
-```
-
----
-
-## 4. Upload the project to GitHub using the web UI
-
-The project files were uploaded individually through GitHub's repository interface because local Docker tooling was unavailable and the source was being maintained in VS Code.
-
-1. Open the GitHub repository `Shivam111199/Azure-project-AKS`.
-2. Use **Add file → Upload files** (or **Create new file** for individual files).
-3. Upload the extracted project files and preserve the folder structure, especially `k8s/` and `.github/workflows/`.
-4. Commit the files to the `main` branch (or the repository's configured default branch).
-5. Confirm that `Dockerfile`, `index.html`, `styles.css`, `app.js`, `k8s/` and `.github/workflows/` are present in the repository root.
-
-Do not upload a ZIP as a substitute for the extracted project files. GitHub Actions needs the actual source tree and Dockerfile.
-
----
-
-## 5. Create Azure Container Registry (ACR)
-
-ACR is the private registry used to store the built application image. It replaces Docker Hub in this Azure-focused version of the project.
-
-Azure Portal steps:
-
-1. Search for **Container registries**.
-2. Select **Create**.
-3. Choose the personal Azure subscription.
-4. Select resource group `rg-webapp-lab`.
-5. Registry name: `acrmcqlab1`.
-6. Region: Central India.
-7. SKU: Basic.
-8. Keep the registry's admin user disabled; the pipeline uses Entra ID/OIDC authentication.
-9. Review the pricing estimate and create the registry.
-10. Confirm the provisioning state is **Succeeded**.
-
-Registry endpoint:
-
-```text
-acrmcqlab1.azurecr.io
-```
-
-The image path used by AKS is:
-
-```text
-acrmcqlab1.azurecr.io/mcq-exam-app:latest
-```
-
-> ACR Basic is a paid resource. Stopping AKS does not stop the ACR charge. Review Azure Cost Management when the registry is not needed.
-
----
-
-## 6. Configure GitHub-to-Azure authentication using OIDC
-
-GitHub Actions needs permission to push images to ACR. The pipeline uses workload identity federation (OIDC), avoiding a long-lived Azure client secret.
-
-### 6.1 Create an App Registration
-
-Azure Portal → **Microsoft Entra ID → App registrations → New registration**.
-
-| Field | Selected value |
+| File | Responsibility |
 |---|---|
-| Name | `github-acr-mcq-lab` |
-| Supported account type | Single tenant only – Default Directory |
-| Redirect URI | Blank |
-
-The App Registration was created in the Default Directory associated with the personal Azure subscription containing `acrmcqlab1`.
-
-From its Overview page, record:
-
-- Application (client) ID
-- Directory (tenant) ID
-
-Also record the subscription ID from **Subscriptions → Azure subscription 1 → Overview**.
-
-Do not place these values in source code or commit them to GitHub.
-
-### 6.2 Add a federated credential
-
-App Registration → **Certificates & secrets → Federated credentials → Add credential**.
-
-Select **GitHub Actions deploying Azure resources** and enter:
-
-| Field | Value |
-|---|---|
-| Organization / owner | `Shivam111199` |
-| Repository | `Azure-project-AKS` |
-| Entity type | Branch |
-| Branch | `main` (must match the workflow trigger branch) |
-| Credential name | `github-main-acr` |
-
-Save the federated credential. It establishes trust for GitHub Actions tokens issued for the specified repository and branch.
-
-### 6.3 Assign ACR push permission
-
-Azure Portal → **Container registries → acrmcqlab1 → Access Control (IAM) → Add role assignment**.
-
-1. Select the `AcrPush` role when the registry uses the registry-level RBAC permission mode.
-2. Select the member type **User, group, or service principal**.
-3. Search for and select the App Registration / service principal `github-acr-mcq-lab`.
-4. Review the role, member and scope.
-5. Assign the role at the **acrmcqlab1 registry scope**, not at subscription scope.
-6. Confirm the assignment under **Role assignments**.
-
-If the registry is configured for **RBAC + ABAC Repository Permissions**, use the appropriate repository writer role and repository condition instead of assuming `AcrPush` is the correct role. The role must permit push operations to the intended repository.
+| `index.html` | Browser page structure and application sections |
+| `styles.css` | User interface styling |
+| `app.js` | Browser-side navigation, answer selection, quiz interaction and Study Helper behaviour |
+| `server.js` | Node.js API, server-side validation/scoring, static hosting and PostgreSQL access |
+| `server.test.js` | Automated tests for scoring and request validation |
+| `package.json` | Node.js package metadata, dependencies and scripts |
+| `package-lock.json` | Reproducible dependency versions for `npm ci` |
+| `Dockerfile` | Creates the Node.js container image |
+| `.dockerignore` | Excludes unnecessary files from the Docker build context |
+| `k8s/namespace.yaml` | Creates the `mcq-lab` namespace |
+| `k8s/deployment.yaml` | Runs the three Node.js application replicas |
+| `k8s/service.yaml` | Exposes the app through the LoadBalancer Service |
+| `k8s/database.yaml` | Creates the PostgreSQL Service, PVC, initialization ConfigMap and StatefulSet |
+| `.github/workflows/build-push-acr.yml` | Builds and pushes the application image to ACR |
 
 ---
 
-## 7. Add GitHub Actions repository secrets
+## 5. Application and database design
 
-GitHub repository → **Settings → Secrets and variables → Actions → New repository secret**.
+### Application runtime
 
-Create these three repository secrets:
+- Runtime: Node.js 22 (Alpine-based container image as documented for this project).
+- Container port: `3000`.
+- `PORT` environment variable: `3000`.
+- The Docker image is built on a GitHub-hosted runner; local Docker Desktop is not required for the CI build.
+- The container runs as a non-root user and the Kubernetes Deployment applies a restrictive security context.
 
-| Secret name | Value source |
-|---|---|
-| `AZURE_CLIENT_ID` | App Registration Application (client) ID |
-| `AZURE_TENANT_ID` | Microsoft Entra Directory (tenant) ID |
-| `AZURE_SUBSCRIPTION_ID` | Personal Azure subscription ID |
+### Database runtime
 
-Save each secret. GitHub will not display the stored value again.
+- Engine: PostgreSQL 16 (`postgres:16-alpine`).
+- Deployment controller: StatefulSet `mcq-db`.
+- Replicas: 1.
+- Database name: `mcq_lab`.
+- Bootstrap/admin user: `postgres` (provided through the Kubernetes Secret).
+- Application database user: `mcq_app` (created by the initialization script).
+- Database port: `5432`.
+- Persistent data path: `/var/lib/postgresql/data`, with `PGDATA` set to `/var/lib/postgresql/data/pgdata`.
 
-Never paste secret values into workflow files, commits, screenshots or chat messages.
+### How PostgreSQL is initialized
+
+`k8s/database.yaml` creates a ConfigMap named `mcq-db-init` containing `init-db.sh`. The ConfigMap is mounted into the official PostgreSQL image's `/docker-entrypoint-initdb.d` directory.
+
+On the **first initialization of an empty PostgreSQL data directory**, the image runs the script. It creates the restricted login role `mcq_app` using `MCQ_APP_PASSWORD`, grants it permission to connect to the configured database and grants create permission on the `public` schema. The application then connects with this restricted user rather than the PostgreSQL administrator.
+
+**Important:** PostgreSQL entrypoint initialization scripts run only when the data directory is empty. They do not automatically rerun on every Pod restart or when a ConfigMap changes. If a PVC already contains an initialized database, changing the initialization script or Secret does not recreate the role/password inside that database. Use a deliberate SQL migration or password-rotation procedure for an existing database. Do not delete the PVC to force initialization unless the data is intentionally disposable.
 
 ---
 
-## 8. GitHub Actions – build and push the image to ACR
+## 6. Kubernetes resources
 
-Workflow path:
+All application and database resources are placed in namespace `mcq-lab`.
+
+### 6.1 Application Deployment: `mcq-web`
+
+| Setting | Value |
+|---|---|
+| Kind | Deployment |
+| Replicas | 3 |
+| Container | `mcq-web` |
+| Container port | 3000/TCP |
+| Image repository | `acrmcqlab1.azurecr.io/mcq-exam-app` |
+| Image tag | Immutable commit-SHA tag (see deployment record below) |
+| CPU request | 100m |
+| Memory request | 128 MiB |
+| CPU limit | 500m |
+| Memory limit | 256 MiB |
+
+The application Pod uses the following security settings:
+
+- `allowPrivilegeEscalation: false`.
+- `readOnlyRootFilesystem: true`.
+- `runAsNonRoot: true` and `runAsUser: 1000`.
+- Drop all Linux capabilities.
+- `seccompProfile: RuntimeDefault`.
+
+If a future application change needs to write to `/tmp` or another path, explicitly mount a writable `emptyDir` at that path rather than disabling the read-only root filesystem without review.
+
+### 6.2 Health probes
+
+| Probe | Endpoint | Purpose |
+|---|---|---|
+| Startup | `/api/health/ready` | Gives the app time to start and establish database readiness |
+| Readiness | `/api/health/ready` | Allows traffic only when the app and database-backed readiness check are healthy |
+| Liveness | `/api/health/live` | Checks whether the Node.js process is alive without requiring database readiness |
+
+A failed readiness probe removes a Pod from Service endpoints; a failed liveness probe can cause Kubernetes to restart the container. The startup probe delays the other probes while the application is starting.
+
+### 6.3 Application Service: `mcq-web-lb`
+
+| Setting | Value |
+|---|---|
+| Type | `LoadBalancer` |
+| Protocol | TCP |
+| Service port | 80 |
+| Target port | 3000 (named container port `http`) |
+| Selector | `app: mcq-web` |
+
+The Service provisions an Azure load-balancing endpoint and external IP. Open `http://<EXTERNAL-IP>` to access the lab app. HTTPS/TLS and a managed ingress are not configured in this learning deployment.
+
+### 6.4 PostgreSQL Service: `mcq-db`
+
+The database Service is headless (`clusterIP: None`) and listens on TCP port `5432`. It selects Pods labelled `app: mcq-db`. The app uses `PGHOST=mcq-db`; Kubernetes DNS resolves this Service name within the same namespace.
+
+The database is not exposed through the public LoadBalancer. Application Pods connect to it through the cluster network.
+
+### 6.5 PostgreSQL PersistentVolumeClaim: `mcq-db-data`
+
+| Setting | Value |
+|---|---|
+| Requested capacity | 5 GiB |
+| Access mode | `ReadWriteOnce` |
+| StorageClass | `default` |
+| Provisioner | `disk.csi.azure.com` |
+| Binding mode shown in Portal | `WaitForFirstConsumer` |
+| Observed status after deployment | PVC `Bound`; PV `Bound` |
+
+The AKS Storage page showed the `default` StorageClass marked as Default, with the Azure Disk CSI provisioner. The claim binds to a dynamically provisioned Azure managed disk when the Pod is scheduled.
+
+The StorageClass reclaim policy shown in Portal was `Delete`. Deleting the PVC may therefore lead to deletion of the associated dynamically provisioned disk. Treat the PVC as the database's persistent data boundary; do not delete it during routine application updates.
+
+### 6.6 PostgreSQL StatefulSet: `mcq-db`
+
+| Setting | Value |
+|---|---|
+| Image | `postgres:16-alpine` |
+| Replicas | 1 |
+| CPU request / limit | 100m / 500m |
+| Memory request / limit | 256 MiB / 512 MiB |
+| Data PVC | `mcq-db-data` |
+| Initialization ConfigMap | `mcq-db-init` |
+| Credentials Secret | `mcq-db-credentials` |
+
+The StatefulSet's single replica and single persistent disk are appropriate for a learning lab, not a highly available production database architecture.
+
+---
+
+## 7. Azure resources
+
+The following values reflect the Azure Portal and Kubernetes configuration observed during the lab. Resource state, node count, IP addresses and service versions can change; verify them in Portal before using operational commands.
+
+| Azure resource | Observed configuration |
+|---|---|
+| AKS cluster | `aks-mcq-lab` |
+| AKS resource group | `RG-AKS-LEARN` |
+| AKS location | India South Central |
+| AKS Kubernetes version | `1.36.6` shown in Portal at the time of capture |
+| AKS pricing tier | Free |
+| AKS network mode | Azure CNI Overlay |
+| AKS node pool | `agentpool` |
+| ACR | `acrmcqlab1` |
+| ACR resource group | `rg-webapp-lab` |
+| ACR region / SKU | Central India / Basic |
+| ACR admin user | Disabled |
+| AKS–ACR integration | Configured; `az aks check-acr` was previously successful |
+| Storage | Azure Disk CSI through the `default` StorageClass |
+
+The AKS Free management tier does not make worker-node compute, managed disks, public IPs, LoadBalancer resources, ACR or monitoring ingestion free.
+
+---
+
+## 8. GitHub Actions and ACR
+
+### 8.1 Build workflow
+
+Workflow file:
 
 ```text
 .github/workflows/build-push-acr.yml
 ```
 
-The workflow is configured to run when code is pushed to `main` and can also be started manually with `workflow_dispatch`.
+The workflow uses a GitHub-hosted runner to:
 
-Pipeline stages:
+1. Check out the repository and branch that triggered the run.
+2. Authenticate to Azure using OIDC workload identity federation and GitHub repository secrets.
+3. Obtain a temporary ACR access token.
+4. Log in to `acrmcqlab1.azurecr.io`.
+5. Set up Docker Buildx.
+6. Build the image from the repository Dockerfile.
+7. Push the `latest` tag and a full Git commit-SHA tag to ACR.
 
-1. **Checkout repository** – downloads the source code to the GitHub-hosted runner.
-2. **Azure Login** – authenticates to Microsoft Entra ID using OIDC and the three GitHub secrets.
-3. **Get ACR access token** – obtains a temporary ACR token using Azure CLI.
-4. **Docker login** – authenticates the hosted runner to `acrmcqlab1.azurecr.io` using the temporary token.
-5. **Set up Buildx** – prepares the Docker image build engine.
-6. **Build and push** – builds from the repository-root `Dockerfile` and pushes two tags.
-
-Image tags:
+Expected image format:
 
 ```text
 acrmcqlab1.azurecr.io/mcq-exam-app:latest
-acrmcqlab1.azurecr.io/mcq-exam-app:<git-commit-sha>
+acrmcqlab1.azurecr.io/mcq-exam-app:<full-git-commit-sha>
 ```
 
-### Run and verify the pipeline
+Prefer the immutable commit-SHA tag for deployment. `latest` is a moving tag and can be overwritten by a later build from another branch.
 
-1. Commit or push the workflow file to `main`.
-2. Open the repository's **Actions** tab.
-3. Open the workflow run named **Build and Push MCQ App to Azure Container Registry**.
-4. Confirm that checkout, Azure login, ACR login, Buildx setup and build/push steps succeed.
-5. In Azure Portal, open **Container registries → acrmcqlab1 → Repositories**.
-6. Confirm that repository `mcq-exam-app` and its tags are visible.
+### 8.2 OIDC identity and permissions
 
-The successful build was verified by the presence of the `mcq-exam-app` repository in ACR.
+The Entra ID App Registration is named `github-acr-mcq-lab`. Its federated credentials must match the GitHub repository and the branch context allowed to run the workflow. Keep a separate branch-scoped federated credential for each branch that needs to authenticate, for example `main` and `enhance`.
 
-> The image was built on a GitHub-hosted runner. Docker Desktop and Docker Engine were not required on the local laptop. Docker Hub was not part of this pipeline.
+The GitHub service principal receives permission to push images to ACR:
+
+- `AcrPush` when the registry uses the registry-level RBAC permission mode.
+- If the registry uses RBAC + ABAC Repository Permissions, use the appropriate repository writer role and repository condition instead.
+
+The AKS kubelet managed identity has the image-pull permission needed to pull from ACR. This is separate from the GitHub identity: GitHub pushes, AKS pulls.
+
+### 8.3 GitHub repository secrets
+
+The workflow references these GitHub Actions repository secrets:
+
+| Secret | Purpose |
+|---|---|
+| `AZURE_CLIENT_ID` | App Registration application/client ID |
+| `AZURE_TENANT_ID` | Microsoft Entra tenant/directory ID |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
+
+Do not store Azure client secrets or database passwords in the repository. The OIDC workflow avoids a long-lived Azure client secret.
+
+### 8.4 Branch trigger
+
+The `enhance` branch must be included in the workflow's `push.branches` filter if the workflow is intended to run on pushes to that branch. A branch-scoped federated credential must also exist for the `enhance` branch. Verify the actual workflow file and Entra federated credential list before relying on future builds.
 
 ---
 
-## 9. Create the AKS cluster
+## 9. Deploying the `enhance` branch
 
-Azure Portal → **Kubernetes services → Create → Kubernetes cluster**.
+The project was deployed using Azure Portal for Kubernetes YAML operations. The same resources can also be managed through Azure Cloud Shell with `kubectl`.
 
-The cluster was created for the MCQ lab and configured to integrate with ACR.
+### 9.1 Build the branch image
 
-| Setting | Value / decision |
-|---|---|
-| Cluster name | `aks-mcq-lab` |
-| Subscription | Personal Azure subscription (`Azure subscription 1`) |
-| Resource group | Use the actual cluster resource group shown on AKS Overview |
-| Region | South India was selected when the required node-pool size was unavailable in Central India; confirm the final region in AKS Overview |
-| Preset / tier | Dev/Test; Free management tier |
-| Node pool | One system node initially |
-| Initial node VM size | `Standard_DS2_v2` |
-| Initial node count | 1 |
-| OS | Ubuntu Linux |
-| Identity | Managed identity |
-| Kubernetes RBAC | Enabled |
-| ACR integration | Selected `acrmcqlab1` during cluster creation |
+1. Push the updated code to `enhance`.
+2. Open GitHub → Actions.
+3. Confirm the build-and-push workflow ran for branch `enhance` and completed successfully.
+4. Open Azure Portal → Container registries → `acrmcqlab1` → Repositories → `mcq-exam-app` → Tags.
+5. Copy the full commit-SHA tag produced by that run.
 
-The AKS Free management tier does **not** make worker-node VMs, disks, public IPs or load-balancing resources free. Always review the cost estimate before creating or scaling AKS.
+Do not assume a tag belongs to `enhance` from its name alone. Confirm the GitHub Actions run's branch and commit SHA.
 
-### 9.1 Connect to AKS from Azure Cloud Shell
+### 9.2 Connect to AKS from Cloud Shell
 
-Azure Portal → open **Cloud Shell** → select **Bash**.
-
-Use the actual AKS resource group from the cluster Overview page:
+Open Azure Portal → Cloud Shell → Bash. The following commands find the resource group by cluster name and obtain credentials:
 
 ```bash
-az account show --output table
+AKS_RG=$(az aks list \
+  --query "[?name=='aks-mcq-lab'].resourceGroup | [0]" \
+  -o tsv)
 
 az aks get-credentials \
-  --resource-group <AKS_RESOURCE_GROUP> \
+  --resource-group "$AKS_RG" \
   --name aks-mcq-lab \
   --overwrite-existing
 
 kubectl get nodes -o wide
+kubectl get namespaces
 ```
 
-The node was confirmed in `Ready` state.
+The Azure Portal also provides a Kubernetes resource UI for viewing workloads, storage and configuration.
 
-### 9.2 Verify ACR pull access
-
-```bash
-az aks check-acr \
-  --resource-group <AKS_RESOURCE_GROUP> \
-  --name aks-mcq-lab \
-  --acr acrmcqlab1.azurecr.io
-```
-
-The ACR connectivity check succeeded. The intended identity arrangement is:
-
-| Identity | Permission | Purpose |
-|---|---|---|
-| GitHub App / service principal | ACR push permission | Push image to ACR |
-| AKS kubelet managed identity | ACR pull permission | Pull image from ACR |
-
-When ACR integration is selected during AKS creation, Azure can configure the required pull permission. Verify the role assignment if image pulls fail. For ABAC-enabled registries, use the appropriate repository reader role and conditions.
-
----
-
-## 10. Deploy the application to AKS
-
-The Kubernetes manifests are stored in the `k8s/` folder.
-
-### 10.1 Update the image in `k8s/deployment.yaml`
-
-The original starter manifest referenced Docker Hub. It was changed to the ACR image:
-
-```yaml
-image: acrmcqlab1.azurecr.io/mcq-exam-app:latest
-```
-
-The Deployment uses two replicas and exposes container port 80. Readiness and liveness probes check HTTP path `/`. Resource requests and limits are defined for the container.
-
-Current application resource settings:
-
-```yaml
-resources:
-  requests:
-    cpu: 50m
-    memory: 64Mi
-  limits:
-    cpu: 250m
-    memory: 128Mi
-```
-
-### 10.2 Get the project files in Cloud Shell
-
-The repository was cloned in Azure Cloud Shell:
-
-```bash
-git clone https://github.com/Shivam111199/Azure-project-AKS.git
-cd Azure-project-AKS
-```
-
-If the repository is private, use an approved authenticated Git method. Do not put a personal access token directly in the clone URL or shell history.
-
-Check the files and image reference:
-
-```bash
-ls -la
-ls -la k8s/
-grep "image:" k8s/deployment.yaml
-```
-
-### 10.3 Apply namespace and deployment
+### 9.3 Create the namespace
 
 ```bash
 kubectl apply -f k8s/namespace.yaml
-kubectl get namespaces
+kubectl get namespace mcq-lab
+```
 
+### 9.4 Create the database Secret
+
+The namespace must exist before creating the namespaced Secret. The Secret is named `mcq-db-credentials` and contains four keys:
+
+| Key | Meaning |
+|---|---|
+| `POSTGRES_DB` | Database name (`mcq_lab`) |
+| `POSTGRES_USER` | PostgreSQL bootstrap/admin username (`postgres`) |
+| `POSTGRES_PASSWORD` | PostgreSQL bootstrap/admin password |
+| `MCQ_APP_PASSWORD` | Password used by the restricted `mcq_app` role |
+
+The Secret was created through the AKS Portal's **Apply a YAML** experience. A Cloud Shell alternative is:
+
+```bash
+read -s -p "PostgreSQL admin password: " DB_ADMIN_PASSWORD; echo
+read -s -p "Application database password: " APP_DB_PASSWORD; echo
+
+kubectl create secret generic mcq-db-credentials \
+  --namespace mcq-lab \
+  --from-literal=POSTGRES_DB=mcq_lab \
+  --from-literal=POSTGRES_USER=postgres \
+  --from-literal=POSTGRES_PASSWORD="$DB_ADMIN_PASSWORD" \
+  --from-literal=MCQ_APP_PASSWORD="$APP_DB_PASSWORD"
+
+unset DB_ADMIN_PASSWORD APP_DB_PASSWORD
+```
+
+If the Secret already exists, do not blindly create it again. Check its name and key names without printing values:
+
+```bash
+kubectl get secret mcq-db-credentials -n mcq-lab
+kubectl get secret mcq-db-credentials -n mcq-lab \
+  -o go-template='{{range $k, $v := .data}}{{printf "%s\\n" $k}}{{end}}'
+```
+
+Never print, commit or share decoded Secret values.
+
+### 9.5 Apply the database resources
+
+The `k8s/database.yaml` manifest contains four resources separated by YAML document separators (`---`):
+
+1. Headless Service `mcq-db` on port 5432.
+2. PVC `mcq-db-data`, 5 GiB, `ReadWriteOnce`, StorageClass `default`.
+3. ConfigMap `mcq-db-init` with the PostgreSQL initialization script.
+4. StatefulSet `mcq-db`, one replica, using PostgreSQL 16.
+
+Apply and inspect:
+
+```bash
+kubectl apply -f k8s/database.yaml
+
+kubectl get pvc,pv -n mcq-lab
+kubectl get statefulset mcq-db -n mcq-lab
+kubectl get pods -n mcq-lab -o wide
+kubectl rollout status statefulset/mcq-db -n mcq-lab
+```
+
+Expected result after the first deployment:
+
+- PVC `mcq-db-data`: `Bound`.
+- Associated PV: `Bound`.
+- StatefulSet `mcq-db`: desired 1, ready 1.
+- Database Pod: `mcq-db-0`, Running and Ready.
+
+**Data protection:** The PVC is persistent storage. Do not delete it during an application redeployment. With the observed StorageClass reclaim policy set to `Delete`, deleting the claim can remove its dynamically provisioned disk.
+
+### 9.6 Deploy or update the application
+
+Update the image field in `k8s/deployment.yaml` with the full SHA tag produced by the `enhance` build:
+
+```yaml
+image: acrmcqlab1.azurecr.io/mcq-exam-app:<FULL_COMMIT_SHA>
+```
+
+Apply the manifest:
+
+```bash
 kubectl apply -f k8s/deployment.yaml
-kubectl get deployments -n mcq-lab
+kubectl rollout status deployment/mcq-web -n mcq-lab
+kubectl get deployment mcq-web -n mcq-lab
 kubectl get pods -n mcq-lab -o wide
 ```
 
-The namespace is `mcq-lab`; the Deployment is `mcq-web` with two desired replicas.
+When using the Azure Portal UI, update the existing `mcq-web` Deployment using **Edit YAML**. Do not try to create a second Deployment with the same name. The Portal deployment process used for this lab was:
 
-### 10.4 Apply the Service
+1. AKS → Kubernetes resources → Workloads → Deployments.
+2. Select the existing `mcq-web` Deployment in namespace `mcq-lab`.
+3. Choose Edit YAML.
+4. Update the image to the new full SHA tag and ensure the configuration matches the branch manifest.
+5. Save/update and wait for the rollout.
 
-The Service manifest uses:
-
-- Name: `mcq-web-lb`
-- Namespace: `mcq-lab`
-- Type: `LoadBalancer`
-- Protocol: TCP
-- Service port: 80
-- Target port: 80 (named `http` in the Pod specification)
-- Selector: `app: mcq-web`
-
-Apply and check:
+### 9.7 Apply or verify the public Service
 
 ```bash
 kubectl apply -f k8s/service.yaml
-kubectl get services -n mcq-lab
 kubectl get service mcq-web-lb -n mcq-lab --watch
 ```
 
-When the `EXTERNAL-IP` changes from `<pending>` to an IP address, open:
+Open the external IP when allocated:
 
 ```text
 http://<EXTERNAL-IP>
 ```
 
-The MCQ application was successfully accessed through the AKS Service's external IP.
+The application was successfully opened through the external IP after the three application Pods were running.
 
-> A Kubernetes `LoadBalancer` Service can provision Azure load-balancing and Public IP resources. These resources can incur charges. The Service was used for testing and should be recreated from `k8s/service.yaml` when the lab resumes if it was removed during cost cleanup.
+### 9.8 Deployment image observed during this deployment
 
----
-
-
-# 13. AKS Observability – Azure Monitor, Prometheus and Grafana
-
-## 13.1 Overview
-
-We enabled Azure monitoring capabilities for our AKS cluster to monitor Kubernetes infrastructure, nodes, Pods, containers, application performance and network activity.
-
-Instead of deploying and maintaining a separate Prometheus server inside AKS, we are using Azure Monitor Managed Prometheus.
-
-Azure provides managed metrics collection agents, Prometheus-compatible metrics storage and integration with Grafana dashboards.
-<img width="1344" height="756" alt="image" src="https://github.com/user-attachments/assets/c28757fc-5643-4853-b08a-41076b0266e0" />
-
-### Monitoring components
-
-| Component | Responsibility |
-|---|---|
-| Azure Monitor | Central monitoring platform for Azure resources and applications |
-| Container Insights | AKS cluster, node, Pod and container monitoring |
-| Managed Prometheus | Prometheus-compatible metrics collection and storage |
-| Azure Monitor Workspace | Stores managed Prometheus metrics |
-| Log Analytics Workspace | Stores and queries collected logs and events |
-| Grafana | Visualizes metrics and logs through dashboards |
-
----
-
-## 13.2 Enable Monitoring During AKS Creation
-
-During AKS cluster provisioning, we enabled the Azure monitoring integration and associated the monitoring workspace with our cluster.
-
-The monitoring configuration includes:
-
-- Azure Monitor Managed Prometheus integration.
-- Azure Monitor Workspace association.
-- Log Analytics Workspace for container log collection.
-- AKS monitoring through Container Insights.
-
-The AKS cluster is:
-
-| Setting | Value |
-|---|---|
-| Cluster Name | aks-mcq-lab |
-| Region | South India |
-| Node Count | 2 |
-| Container Monitoring | Azure Monitor |
-| Metrics Collection | Managed Prometheus |
-| Grafana | Azure Portal Grafana visualization experience |
-
-Note: The Azure Portal monitoring experience is accessed through AKS Monitor (Insights) and Grafana-based dashboards. We did not deploy a separate Grafana Pod inside AKS.
-
----
-
-## 13.3 Prometheus Metrics Collection Architecture
-
-In a traditional self-managed Prometheus setup, we generally deploy:
-
-- Prometheus Server
-- Node Exporter
-- Kube-State-Metrics
-- cAdvisor or Kubelet metrics scraping
-- Prometheus scrape configuration
-- Grafana
-
-In our Azure Managed Prometheus setup, Azure provides the metrics collection agents and managed backend.
-
-### Metrics collection flow
-
-AKS Metrics Sources
-
-- Kube-State-Metrics
-- Kubelet
-- cAdvisor
-- Node Exporter
-- Supported custom application targets
-
-        |
-        v
-
-Azure Monitor Agent – ama-metrics
-
-        |
-        v
-
-Azure Monitor Workspace
-
-        |
-        v
-
-Grafana – Prometheus Data Source
-
-        |
-        v
-
-Dashboards and Metrics Visualization
-
-Azure manages the Prometheus-compatible metrics storage and query backend. We do not need to maintain a separate Prometheus Server and its TSDB inside our AKS cluster.
-
----
-
-## 13.4 Azure Monitor Metrics Collector Components
-
-After enabling Managed Prometheus, the following monitoring components were found inside the kube-system namespace.
-
-Verification command:
-
-```bash
-kubectl get pods -n kube-system | grep -E 'ama-metrics|ama-logs'
-```
-
-### Observed components
-
-| Component | Kubernetes Resource | Running Instances | Responsibility |
-|---|---|---:|---|
-| ama-metrics | Deployment | 2 | Prometheus metrics collection |
-| ama-metrics-node | DaemonSet | 2 | Node-level metrics collection |
-| ama-metrics-ksm | Deployment | 1 | Kubernetes object-state metrics |
-| ama-metrics-operator-targets | Deployment | 1 | Scrape target configuration and management |
-
-### A. ama-metrics
-
-The main managed Prometheus collection deployment.
-
-Responsibilities:
-
-- Collects configured Prometheus targets.
-- Scrapes cluster-level metrics.
-- Collects metrics exposed by Kube-State-Metrics.
-- Supports configured custom scrape targets.
-- Forwards metrics to Azure Monitor Workspace.
-
-### B. ama-metrics-node
-
-Deployed as a DaemonSet.
-
-One collector Pod runs on each Linux worker node.
-
-It collects node-level metrics from supported endpoints, including:
-
-- Kubelet
-- cAdvisor
-- Node Exporter
-
-Examples of collected metrics:
-
-- Node CPU usage
-- Node memory usage
-- Disk utilization
-- Container CPU usage
-- Container memory usage
-- Container network traffic
-
-### C. ama-metrics-ksm
-
-Responsible for Kubernetes object-state metrics exposed through Kube-State-Metrics.
-
-Examples:
-
-- Pod status
-- Deployment replicas
-- Container restart counts
-- Node readiness
-- Namespace information
-
-### D. ama-metrics-operator-targets
-
-Responsible for processing and managing supported Prometheus scrape target configurations.
-
-It supports custom monitoring configurations such as ServiceMonitor and PodMonitor resources.
-
-It is not the primary metrics scraper.
-
----
-
-## 13.5 Understanding Metrics Sources
-
-| Metrics Source | Information Collected |
-|---|---|
-| Kube-State-Metrics | Kubernetes object states and resource status |
-| Kubelet | Node and Pod runtime information |
-| cAdvisor | Container CPU, memory, filesystem and network metrics |
-| Node Exporter | Linux operating system metrics |
-| Custom Exporters | Application-specific or infrastructure-specific metrics |
-
-### Important distinction
-
-Kube-State-Metrics tells us the state of Kubernetes objects.
-
-cAdvisor provides container resource usage.
-
-Node Exporter provides operating-system-level metrics.
-
-Kubelet exposes node and Pod runtime information.
-
-Azure Monitor Agent collects supported metrics from these targets and forwards them to the managed Prometheus backend.
-
-Not every available metric is necessarily ingested. Actual collection depends on the enabled scrape targets and metrics collection profile.
-
----
-
-## 13.6 Log Collection – Azure Monitor Agent
-
-Apart from metrics, we also enabled Azure Monitor log collection.
-
-Verification commands:
-
-```bash
-kubectl get pods -n kube-system | grep ama-logs
-```
-
-```bash
-kubectl get daemonsets,deployments -n kube-system | grep ama-logs
-```
-
-### Observed components
-
-| Component | Kubernetes Resource | Responsibility |
-|---|---|---|
-| ama-logs | DaemonSet | Node-level container log collection |
-| ama-logs-rs | Deployment | Cluster-level log collection |
-
-### Log collection flow
-
-AKS Containers and Kubernetes Events
-
-        |
-        v
-
-Azure Monitor Agent – ama-logs
-
-        |
-        v
-
-Log Analytics Workspace
-
-        |
-        v
-
-KQL Queries / Azure Monitor / Grafana
-
-Examples of log information:
-
-- Container stdout and stderr
-- Kubernetes events
-- Container inventory
-- Pod and workload information
-- Configured system and control-plane logs
-
-The exact log tables and collected categories depend on the configured Data Collection Rule.
-
----
-
-## 13.7 Azure Monitor Workspaces
-
-We have an Azure Monitor Workspace associated with our AKS cluster.
-
-Its primary role in this architecture is storing managed Prometheus metrics.
-
-Metrics collection and storage flow:
-
-AKS Metrics Targets
-        |
-        v
-ama-metrics
-        |
-        v
-Azure Monitor Workspace
-        |
-        v
-Prometheus-Compatible Query API
-        |
-        v
-Grafana
-
-The workspace acts as the managed metrics backend, so we do not need to maintain Prometheus TSDB storage within our own AKS nodes.
-
----
-
-## 13.8 Grafana Integration and Data Sources
-
-We access Grafana-based dashboards through:
-
-Azure Portal → Kubernetes Services → aks-mcq-lab → Monitor (Insights)
-
-We can also access Grafana-based dashboards through the Azure Monitor visualization experience.
-
-No separate Grafana application Pods were found inside our AKS cluster.
-
-### Observed Grafana Data Sources
-
-The Grafana query editor displayed the following data sources:
-
-| Data Source | Type | Purpose |
-|---|---|---|
-| Azure Monitor | Azure Monitor | Azure platform metrics and logs |
-| defaultazuremonitorworkspace-cin | Prometheus | Queries Managed Prometheus metrics |
-| Azure Data Explorer | Azure Data Explorer | Queries ADX data |
-| TestData | Test Data | Testing dashboards |
-
-The primary Prometheus data source is:
-
-`defaultazuremonitorworkspace-cin`
-
-We use this data source to query Kubernetes metrics through PromQL.
-
-The Azure Monitor data source can be used for Azure resource metrics and Log Analytics queries, depending on its configuration and permissions.
-
----
-
-## 13.9 Container Insights
-
-Container Insights is available through:
-
-Azure Portal → Kubernetes Services → aks-mcq-lab → Monitor (Insights)
-
-It provides monitoring views for:
-
-- Cluster overview
-- Node health
-- Controllers
-- Containers
-- Networking
-- Kubernetes events
-- Namespace resource utilization
-
-Observed cluster information included:
-
-- Two Ready nodes.
-- Pod status distribution.
-- Namespace CPU usage.
-- Kubernetes events.
-- Network traffic visualizations.
-
-This provides an Azure Portal-based overview of AKS health without requiring us to build every visualization manually.
-
----
-
-## 13.10 Verification Commands
-
-### Check metrics collectors
-
-```bash
-kubectl get pods -n kube-system | grep ama-metrics
-```
-
-### Check log collectors
-
-```bash
-kubectl get pods -n kube-system | grep ama-logs
-```
-
-### Check monitoring DaemonSets and Deployments
-
-```bash
-kubectl get daemonsets,deployments -n kube-system | grep -E 'ama-metrics|ama-logs'
-```
-
-### Check all Kubernetes monitoring resources
-
-```bash
-kubectl get pods -n kube-system -o wide
-```
-
-### Check AKS node health
-
-```bash
-kubectl get nodes
-```
-
-### Explore Azure Managed Prometheus Agent
-
-The managed metrics agent exposes a Prometheus-compatible agent interface.
-
-Using an authorized and available port-forward connection, inspect:
+The Deployment YAML shared during the rollout used this immutable tag:
 
 ```text
-/config
-/service-discovery
-/targets
+acrmcqlab1.azurecr.io/mcq-exam-app:e2eaf78c37cdd036d10bced9c48a2f8f11bb2467
 ```
 
-These endpoints help investigate:
-
-- Loaded scrape configuration
-- Discovered scrape targets
-- Target health
-- Last scrape information
-- Scrape failures
+The ACR screenshot showed that this tag existed and shared a digest with `latest` at the time of inspection. To maintain reliable traceability, confirm the corresponding GitHub Actions run and source commit before treating this tag as the definitive release record.
 
 ---
 
-## 13.11 Current Observability Architecture
+## 10. Understanding the database connection
+
+This section explains how the Node.js application reaches PostgreSQL inside AKS.
+
+### Connection settings in the application Pod
+
+The Deployment sets these environment variables:
+
+| Variable | Value / source | Purpose |
+|---|---|---|
+| `PORT` | `3000` | Node.js HTTP listening port |
+| `PGHOST` | `mcq-db` | Kubernetes Service DNS name for PostgreSQL |
+| `PGPORT` | `5432` | PostgreSQL TCP port |
+| `PGDATABASE` | Secret key `POSTGRES_DB` | Database name (`mcq_lab`) |
+| `PGUSER` | `mcq_app` | Restricted application database user |
+| `PGPASSWORD` | Secret key `MCQ_APP_PASSWORD` | Password for `mcq_app` |
+
+The app deliberately does **not** use the PostgreSQL administrator password. `POSTGRES_PASSWORD` is used by the PostgreSQL image for initial database bootstrap; `MCQ_APP_PASSWORD` is used to create and authenticate the restricted application account.
+
+### Connection path
 
 ```mermaid
 flowchart LR
-    %% ===== Styling (High-contrast for GitHub Light & Dark modes) =====
-    classDef src fill:#e8f0fe,stroke:#1a73e8,stroke-width:1.5px,color:#0d2b5c;
-    classDef metrics fill:#ccfbf1,stroke:#0d9488,stroke-width:1.5px,color:#115e59;
-    classDef logs fill:#f3e8fd,stroke:#7e22ce,stroke-width:1.5px,color:#3b0764;
-    classDef storeM fill:#ffedd5,stroke:#ea580c,stroke-width:1.5px,color:#7c2d12;
-    classDef storeL fill:#dbeafe,stroke:#0284c7,stroke-width:1.5px,color:#0c4a6e;
-    classDef viz fill:#dcfce7,stroke:#16a34a,stroke-width:1.5px,color:#14532d;
-    classDef next fill:#fce7f3,stroke:#be185d,stroke-width:1.5px,stroke-dasharray: 4 3,color:#831843;
+    APP[mcq-web Pod] -->|PGHOST=mcq-db\nPGPORT=5432| DNS[Kubernetes Service DNS]
+    DNS --> SVC[Headless Service: mcq-db]
+    SVC --> DB[StatefulSet Pod: mcq-db-0]
+    DB --> PG[(Database: mcq_lab)]
+    DB --- PVC[PVC: mcq-db-data · 5Gi]
+    SECRET[Kubernetes Secret] -. PGDATABASE / PGPASSWORD .-> APP
+    SECRET -. bootstrap credentials .-> DB
+    CM[ConfigMap: mcq-db-init] -. first initialization only .-> DB
+```
 
-    %% ===== 1. Sources =====
-    subgraph SG_SRC["1. AKS Sources (aks-mcq-lab | 2 Nodes)"]
-        direction TB
-        KSM["Kube-State-Metrics<br/><i>(Object states)</i>"]:::src
-        NODE["Kubelet / cAdvisor /<br/>Node Exporter<br/><i>(Node &amp; container usage)</i>"]:::src
-        LOGSRC["Container stdout/stderr<br/>K8s Events &amp; Inventory"]:::src
-    end
+### Why use a Kubernetes Service name?
 
-    %% ===== 2. Collectors =====
-    subgraph SG_COL["2. Collectors (kube-system)"]
-        direction TB
-        subgraph SG_AM["Managed Prometheus Agents"]
-            direction TB
-            AM1["<code>ama-metrics</code><br/>Deployment × 2"]:::metrics
-            AMN["<code>ama-metrics-node</code><br/>DaemonSet × 2"]:::metrics
-            AMK["<code>ama-metrics-ksm</code><br/>Deployment × 1"]:::metrics
-            AMO["<code>ama-metrics-operator-targets</code><br/>Deployment × 1 <i>(CRDs)</i>"]:::metrics
-        end
-        subgraph SG_AL["Log Agents"]
-            direction TB
-            AL1["<code>ama-logs</code> (DaemonSet)<br/><code>ama-logs-rs</code> (Deployment)"]:::logs
-        end
-    end
+Pod IP addresses can change when Pods are rescheduled. The application connects to the stable Service name `mcq-db`, not to a hard-coded Pod IP or public IP. Because the application and database are in the same namespace, `mcq-db` is sufficient as the host value. The fully qualified service DNS name is:
 
-    KSM --> AMK --> AM1
-    NODE --> AMN
-    AMO -.->|Configures targets| AM1
-    LOGSRC --> AL1
+```text
+mcq-db.mcq-lab.svc.cluster.local
+```
 
-    %% ===== 3. Managed Storage =====
-    subgraph SG_STORE["3. Azure Managed Backends"]
-        direction TB
-        AMW[("<b>Azure Monitor Workspace</b><br/><code>defaultazuremonitorworkspace-cin</code><br/>Managed Prometheus TSDB")]:::storeM
-        LAW[("<b>Log Analytics Workspace</b><br/>Logs &amp; Events Storage<br/><i>(Governed by DCR)</i>")]:::storeL
-    end
+### Why use a separate database role?
 
-    AM1 ==>|Metrics| AMW
-    AMN ==>|Metrics| AMW
-    AL1 ==>|Logs| LAW
+Using `mcq_app` follows the principle of least privilege. The application does not need the PostgreSQL superuser credentials to write quiz attempts. The initialization SQL grants `CONNECT` on the database and `CREATE` on the `public` schema to `mcq_app`. Review and narrow schema/table privileges further if the application grows beyond this lab.
 
-    %% ===== 4. Visualization & Alerting =====
-    subgraph SG_VIZ["4. Visualization &amp; Query"]
-        direction TB
-        GRAF["<b>Grafana Dashboards</b><br/>Azure Portal Grafana<br/><i>PromQL &amp; KQL</i>"]:::viz
-        CI["<b>Container Insights</b><br/>AKS Monitor (Insights)"]:::viz
-        ALERT["<b>Next Phase: Alerting</b><br/>Azure Monitor &amp; Prometheus<br/>Alert Rules → Notifications"]:::next
-    end
+### How data persists
 
-    AMW -->|PromQL| GRAF
-    AMW --> CI
-    LAW -->|KQL| GRAF
-    LAW --> CI
-    AMW -.-> ALERT
-    LAW -.-> ALERT
+The PostgreSQL container mounts the PVC `mcq-db-data` at `/var/lib/postgresql/data`. The actual `PGDATA` directory is `/var/lib/postgresql/data/pgdata`. Pod replacement does not intentionally erase the data because the database files are on the persistent volume, not only in the container's writable layer.
+
+A persistent volume is not a backup. Configure and test backups before storing important data.
+
+---
+
+## 11. Verification and testing
+
+### Infrastructure verification
+
+Run the following from Cloud Shell:
+
+```bash
+# Nodes and namespace
+kubectl get nodes -o wide
+kubectl get namespace mcq-lab
+
+# Application
+kubectl get deployment mcq-web -n mcq-lab
+kubectl get replicasets -n mcq-lab
+kubectl get pods -n mcq-lab -o wide
+kubectl rollout status deployment/mcq-web -n mcq-lab
+
+# Database
+kubectl get statefulset mcq-db -n mcq-lab
+kubectl get pod mcq-db-0 -n mcq-lab
+kubectl rollout status statefulset/mcq-db -n mcq-lab
+
+# Storage
+kubectl get pvc -n mcq-lab
+kubectl get pv
+kubectl describe pvc mcq-db-data -n mcq-lab
+
+# Services and events
+kubectl get services -n mcq-lab
+kubectl get endpoints -n mcq-lab
+kubectl get events -n mcq-lab --sort-by=.lastTimestamp
+```
+
+### Confirm the image actually running
+
+```bash
+kubectl get deployment mcq-web -n mcq-lab \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="mcq-web")].image}{"\\n"}'
+```
+
+### Confirm application environment-variable names without printing secrets
+
+```bash
+kubectl get deployment mcq-web -n mcq-lab -o yaml
+```
+
+Review the `env` section carefully. Avoid copying secret values from output into tickets or screenshots.
+
+### Inspect logs
+
+```bash
+kubectl logs deployment/mcq-web -n mcq-lab --tail=100
+kubectl logs mcq-db-0 -n mcq-lab --tail=100
+```
+
+### Functional test checklist
+
+- [ ] Home page loads from the LoadBalancer external IP.
+- [ ] Practice page displays the expected question set.
+- [ ] Quiz submission returns a server-calculated score.
+- [ ] My Attempts displays the saved attempt.
+- [ ] Refreshing the page retains the attempt history for the same browser learner ID.
+- [ ] Study Helper responds for supported topics and handles restricted requests as designed.
+- [ ] An app Pod restart does not remove previously stored attempt history.
+- [ ] The app readiness endpoint succeeds when PostgreSQL is available.
+
+The website's successful opening and the Kubernetes replica/storage states were confirmed during the deployment. Mark each functional check complete only after performing it.
+
+---
+
+## 12. Troubleshooting
+
+### `mcq-web already exists`
+
+The Deployment already exists. Use **Workloads → Deployments → mcq-web → Edit YAML** to update it, or use `kubectl apply -f k8s/deployment.yaml`. Do not attempt to create a second Deployment with the same name.
+
+### Pod stuck in `Pending` / `Insufficient cpu`
+
+Kubernetes schedules based on resource requests and node allocatable capacity, not only instantaneous CPU usage.
+
+```bash
+kubectl get pods -n mcq-lab -o wide
+kubectl describe pod <POD_NAME> -n mcq-lab
+kubectl describe node <NODE_NAME>
+kubectl get events -n mcq-lab --sort-by=.lastTimestamp
+```
+
+An earlier stage of this lab had application Pods stuck in Pending because the original single `Standard_DS2_v2` node had nearly all allocatable CPU reserved by existing system and monitoring Pods. Scaling the node pool to two nodes resolved that scheduling issue at the time. Recheck actual capacity before changing node count again.
+
+### PVC remains `Pending`
+
+The `default` StorageClass uses `WaitForFirstConsumer`, so the PVC may remain Pending until a Pod that uses it is scheduled. Inspect the PVC events and PostgreSQL Pod scheduling state:
+
+```bash
+kubectl describe pvc mcq-db-data -n mcq-lab
+kubectl describe pod mcq-db-0 -n mcq-lab
+kubectl get storageclass
+```
+
+Do not create a duplicate PVC or manually create a PV unless the provisioning events show a specific reason.
+
+### PostgreSQL Pod not Ready
+
+```bash
+kubectl describe pod mcq-db-0 -n mcq-lab
+kubectl logs mcq-db-0 -n mcq-lab --tail=200
+kubectl get secret mcq-db-credentials -n mcq-lab
+kubectl get pvc mcq-db-data -n mcq-lab
+```
+
+Check that all four Secret keys exist. Never print or share decoded values. If a database volume has already been initialized, remember that the init script does not rerun on restart.
+
+### Application readiness probe failing
+
+The readiness endpoint checks database-backed readiness. Investigate the database connection before weakening the probe:
+
+```bash
+kubectl logs deployment/mcq-web -n mcq-lab --tail=200
+kubectl get endpoints mcq-db -n mcq-lab
+kubectl get pod mcq-db-0 -n mcq-lab
+kubectl describe pod <APP_POD_NAME> -n mcq-lab
+```
+
+Check `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER` and the Secret key reference for `PGPASSWORD`. The expected application database user is `mcq_app`, not `postgres`.
+
+### `ImagePullBackOff` or `ErrImagePull`
+
+- Confirm the repository and exact tag exist in ACR.
+- Check that the image reference is spelled correctly.
+- Verify AKS has ACR pull permission through its kubelet managed identity.
+- Check Pod events for authorization or image-not-found errors.
+
+```bash
+az aks check-acr \
+  --resource-group "$AKS_RG" \
+  --name aks-mcq-lab \
+  --acr acrmcqlab1.azurecr.io
+
+kubectl describe pod <APP_POD_NAME> -n mcq-lab
+```
+
+### Roll back the application Deployment
+
+```bash
+kubectl rollout history deployment/mcq-web -n mcq-lab
+kubectl rollout undo deployment/mcq-web -n mcq-lab
+kubectl rollout status deployment/mcq-web -n mcq-lab
+```
+
+A rollback changes the application Deployment revision. It does not roll back database schema changes. Database migrations must be planned separately.
+
+---
+
+## 13. Observability
+
+The AKS cluster was integrated with Azure Monitor. The observed components in `kube-system` included:
+
+- `ama-metrics` – managed Prometheus metrics collection agents.
+- `ama-metrics-node` – node-level metrics collection DaemonSet.
+- `ama-metrics-ksm` – kube-state-metrics collection components.
+- `ama-metrics-operator-targets` – supported scrape target configuration components.
+- `ama-logs` and `ama-logs-rs` – log collection components.
+
+Metrics are sent to an Azure Monitor Workspace. The observed Prometheus data source was named `defaultazuremonitorworkspace-cin`. Container logs and related data are sent to the associated Log Analytics Workspace according to the configured collection rules.
+
+The Portal exposed Grafana-based dashboards and Container Insights. No separate self-managed Grafana Pod inside the AKS cluster was identified during the earlier inspection. Do not describe the visualization as a self-hosted Grafana workload unless a separate Grafana deployment is later installed and verified.
+
+### Suggested monitoring views
+
+- Cluster and node health / readiness.
+- Namespace and Pod status.
+- Deployment desired versus available replicas.
+- Container CPU and memory requests/usage.
+- Pod restarts and readiness failures.
+- Node and Pod network traffic.
+- Application request/availability metrics where instrumented.
+- PostgreSQL Pod health, restarts and PVC capacity.
+
+### Useful monitoring commands
+
+```bash
+kubectl get pods -n kube-system | grep -E 'ama-metrics|ama-logs'
+kubectl get daemonsets,deployments -n kube-system | grep -E 'ama-metrics|ama-logs'
+kubectl get pods -n mcq-lab -o wide
+```
+
+The presence of collection agents alone does not prove that every metric or application-specific metric is being scraped. Validate the Azure Monitor Workspace data source, scrape configuration and query results before treating a metric as available.
+
+---
+
+## 14. Security and production considerations
+
+This is a learning project, not a production-ready examination platform.
+
+- The application has no user authentication or account management. It uses an anonymous browser learner ID; do not store personal, confidential or sensitive information.
+- The Study Helper is not a general-purpose AI service. It uses fixed local responses.
+- The PostgreSQL StatefulSet has one replica and no demonstrated high-availability or automated disaster-recovery design.
+- The PVC provides persistence, not backup. Configure and test database backups and restores.
+- The LoadBalancer is exposed over HTTP in this lab. Production use requires TLS, a suitable ingress/API gateway, network restrictions and a reviewed threat model.
+- Kubernetes Secrets are base64-encoded Kubernetes API objects, not a substitute for a dedicated secret-management and encryption-at-rest strategy. Protect RBAC access and consider Azure Key Vault integration for production.
+- OIDC federation is preferred over long-lived Azure service-principal secrets. Keep branch-scoped federated credentials narrowly scoped.
+- Keep ACR admin user disabled and grant GitHub push / AKS pull permissions only where required.
+- Validate image provenance, dependency updates and container vulnerability scans before production use.
+- Apply database schema changes through migrations and review compatibility with currently running app replicas.
+
+---
+
+## 15. Cost management and shutdown
+
+The AKS Free management tier does not remove charges for underlying resources. Review Azure Cost Management for:
+
+- AKS worker-node virtual machines and attached disks.
+- PostgreSQL persistent managed disk (continues to incur storage cost while retained).
+- ACR Basic registry.
+- LoadBalancer and Public IP resources.
+- Azure Monitor / Log Analytics ingestion and retention.
+- Any additional network resources.
+
+AKS can be stopped and started using Azure CLI. Use the AKS resource group, not the node resource group's managed resource group:
+
+```bash
+AKS_RG=$(az aks list \
+  --query "[?name=='aks-mcq-lab'].resourceGroup | [0]" \
+  -o tsv)
+
+# Stop the AKS cluster
+az aks stop --name aks-mcq-lab --resource-group "$AKS_RG"
+
+# Start the AKS cluster later
+az aks start --name aks-mcq-lab --resource-group "$AKS_RG"
+```
+
+After starting, check:
+
+```bash
+az aks get-credentials \
+  --resource-group "$AKS_RG" \
+  --name aks-mcq-lab \
+  --overwrite-existing
+
+kubectl get nodes
+kubectl get pods -A
+```
+
+Stopping AKS does not delete ACR or automatically remove every billable Azure resource. Managed disks, ACR, Public IPs and monitoring resources may continue to incur charges. Do not delete the namespace or PVC if you intend to retain the PostgreSQL data.
+
+---
+
+## 16. Useful commands
+
+### AKS connection
+
+```bash
+AKS_RG=$(az aks list --query "[?name=='aks-mcq-lab'].resourceGroup | [0]" -o tsv)
+az aks get-credentials --resource-group "$AKS_RG" --name aks-mcq-lab --overwrite-existing
+kubectl config current-context
+kubectl get nodes -o wide
+```
+
+### Namespace and workloads
+
+```bash
+kubectl get namespaces
+kubectl get all -n mcq-lab
+kubectl get deployments,statefulsets,replicasets -n mcq-lab
+kubectl get pods -n mcq-lab -o wide
+kubectl get services,endpoints -n mcq-lab
+```
+
+### Persistent storage
+
+```bash
+kubectl get storageclass
+kubectl get pvc -n mcq-lab
+kubectl get pv
+kubectl describe pvc mcq-db-data -n mcq-lab
+```
+
+### Logs and events
+
+```bash
+kubectl logs deployment/mcq-web -n mcq-lab --tail=100
+kubectl logs mcq-db-0 -n mcq-lab --tail=100
+kubectl get events -n mcq-lab --sort-by=.lastTimestamp
+```
+
+### Deployment image and rollout
+
+```bash
+kubectl get deployment mcq-web -n mcq-lab -o wide
+kubectl rollout status deployment/mcq-web -n mcq-lab
+kubectl rollout history deployment/mcq-web -n mcq-lab
+```
+
+### ACR repository and tags
+
+```bash
+az acr repository list --name acrmcqlab1 --output table
+az acr repository show-tags \
+  --name acrmcqlab1 \
+  --repository mcq-exam-app \
+  --orderby time_desc \
+  --output table
 ```
 
 ---
 
-## 13.12 Upcoming Observability Work
+## 17. Learning outcomes
 
-The next implementation activities are:
+This project provides practical experience with:
 
-1. Verify Data Collection Rules and Prometheus scrape configuration.
-2. Inspect actual Prometheus scrape targets.
-3. Validate metrics ingestion in Azure Monitor Workspace.
-4. Verify log ingestion in Log Analytics Workspace.
-5. Build custom AKS Cluster Overview dashboard.
-6. Build Node Health dashboard.
-7. Build Namespace and Pod monitoring dashboard.
-8. Build MCQ application monitoring dashboard.
-9. Configure Azure Monitor and Prometheus alerts.
-10. Configure notification routing and operational alerts.
+1. **Application containerization:** Dockerfile, build context, image tags and immutable releases.
+2. **CI:** GitHub Actions, hosted runners, Docker Buildx and automated image publishing.
+3. **Cloud identity:** Microsoft Entra ID, OIDC federation and least-privilege ACR push access.
+4. **Container registry:** ACR repositories, tags, image push and AKS image pull.
+5. **Kubernetes workloads:** Namespace, Deployment, ReplicaSet, Pod and StatefulSet.
+6. **Kubernetes networking:** Cluster Service DNS, headless Service and LoadBalancer Service.
+7. **Configuration and secrets:** ConfigMap, Kubernetes Secret and environment-variable references.
+8. **Persistent storage:** StorageClass, PVC, PV, Azure Disk CSI and `ReadWriteOnce`.
+9. **Application reliability:** Startup, readiness and liveness probes; rollout and rollback.
+10. **Container security:** Non-root execution, read-only root filesystem, dropped capabilities and seccomp.
+11. **Troubleshooting:** CPU scheduling, image pulls, database readiness, persistent storage and application logs.
+12. **Observability:** Azure Monitor, Managed Prometheus, Log Analytics, Container Insights and Grafana-based dashboards.
 
-### Final architecture summary
+The project is complete as a working learning deployment. Further production-oriented exercises could include automated CD, Helm, HPA, ingress with TLS, managed database migration, Key Vault integration, alerting, backups, restore testing and disaster recovery.
 
-| Monitoring Layer | Service |
+---
+
+## Project completion snapshot
+
+| Area | Outcome |
 |---|---|
-| Metrics Sources | Kube-State-Metrics, Kubelet, cAdvisor, Node Exporter |
-| Metrics Collection | Azure Monitor Agent – ama-metrics |
-| Metrics Storage | Azure Monitor Workspace |
-| Log Collection | Azure Monitor Agent – ama-logs |
-| Log Storage | Log Analytics Workspace |
-| Visualization | Grafana / Azure Monitor Insights |
-| Query Language | PromQL for metrics, KQL for logs |
-| Alerting | Azure Monitor Alerts and Prometheus alert rules |
+| Enhanced application | Implemented on `enhance` branch |
+| GitHub Actions image build | Image published to ACR |
+| ACR repository | `mcq-exam-app` available |
+| AKS cluster | `aks-mcq-lab` running |
+| Database Secret | `mcq-db-credentials` created |
+| PostgreSQL | StatefulSet reported 1 desired / 1 updated / 1 ready |
+| Persistent storage | 5 GiB PVC and PV reported Bound |
+| Application | 3 Pods reported Running after Deployment update |
+| Public access | Application opened through LoadBalancer external IP |
+| Observability | Azure Monitor / Managed Prometheus integration present |
 
-The objective is to establish centralized AKS observability covering infrastructure health, Kubernetes workloads, containers, application performance and network behavior.
-
-
-
-Continue from the running/stopped AKS lab state by verifying the cluster, Grafana deployment and Prometheus data source. Then build observability dashboards and alerts for the MCQ application and AKS cluster.
+> **Maintenance note:** Keep this README aligned with the live `enhance` branch. Before publishing a new image tag or changing Kubernetes configuration, verify the actual workflow, manifests and GitHub Actions run. The deployment image tag recorded in this lab is `e2eaf78c37cdd036d10bced9c48a2f8f11bb2467`; verify the corresponding workflow run if you need an auditable source-commit mapping.
