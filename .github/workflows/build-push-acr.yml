@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - enhance
   workflow_dispatch:
 
 permissions:
